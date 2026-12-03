@@ -5,6 +5,9 @@
 use cadnap_query::{Body, Pose};
 use wasm_bindgen::prelude::*;
 
+mod solid;
+pub use solid::Solid;
+
 /// A set of closed bodies (`cadnap_query::Body`), each query naming them by their index.
 #[wasm_bindgen]
 #[derive(Default)]
