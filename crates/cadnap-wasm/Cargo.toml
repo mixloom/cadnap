@@ -10,4 +10,6 @@ crate-type = ["cdylib"]
 
 [dependencies]
 cadnap-query = { path = "../cadnap-query" }
+cadnap-solid = { path = "../cadnap-solid" }
+forma-core = { path = "../forma-core" }
 wasm-bindgen = "=0.2.126"

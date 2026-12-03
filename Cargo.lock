@@ -16,10 +16,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "cadnap-solid"
+version = "0.4.3"
+dependencies = [
+ "forma-core",
+]
+
+[[package]]
 name = "cadnap-wasm"
 version = "0.4.3"
 dependencies = [
  "cadnap-query",
+ "cadnap-solid",
+ "forma-core",
  "wasm-bindgen",
 ]
 

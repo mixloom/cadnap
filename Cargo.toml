@@ -8,6 +8,7 @@ members = [
     "crates/forma-server",
     "crates/forma-wasm",
     "crates/cadnap-query",
+    "crates/cadnap-solid",
     "crates/cadnap-wasm",
 ]
 default-members = [
