@@ -1308,6 +1308,19 @@ fn canonical_tri(a: usize, b: usize, c: usize) -> ([usize; 3], i32) {
 
 /// Fast sort-based boundary vertex extraction (no HashMap SipHash overhead).
 fn collect_bad_verts(mesh: &PolyMesh) -> Vec<usize> {
+    verts_of_edges(&collect_bad_edges(mesh))
+}
+
+/// Sorted, deduplicated endpoints of `edges`.
+fn verts_of_edges(edges: &[(usize, usize)]) -> Vec<usize> {
+    let mut verts: Vec<usize> = edges.iter().flat_map(|&(a, b)| [a, b]).collect();
+    verts.sort_unstable();
+    verts.dedup();
+    verts
+}
+
+/// Sorted keys of the boundary + non-manifold edges (zero HashMaps).
+fn collect_bad_edges(mesh: &PolyMesh) -> Vec<(usize, usize)> {
     let mut edges: Vec<(usize, usize)> = Vec::with_capacity(mesh.faces.len() * 3);
     for f in &mesh.faces {
         let n = f.verts.len();
@@ -1320,7 +1333,7 @@ fn collect_bad_verts(mesh: &PolyMesh) -> Vec<usize> {
         }
     }
     edges.sort_unstable();
-    let mut bad: Vec<usize> = Vec::new();
+    let mut bad: Vec<(usize, usize)> = Vec::new();
     let mut i = 0;
     while i < edges.len() {
         let e = edges[i];
@@ -1329,13 +1342,10 @@ fn collect_bad_verts(mesh: &PolyMesh) -> Vec<usize> {
             j += 1;
         }
         if j - i != 2 {
-            bad.push(e.0);
-            bad.push(e.1);
+            bad.push(e);
         }
         i = j;
     }
-    bad.sort_unstable();
-    bad.dedup();
     bad
 }
 
@@ -1455,7 +1465,8 @@ fn eliminate_t_junctions(mesh: &mut PolyMesh, seg_tol: f64) {
         if mesh.faces.len() >= max_faces {
             return;
         }
-        let bverts = collect_bad_verts(mesh);
+        let bedges = collect_bad_edges(mesh);
+        let bverts = verts_of_edges(&bedges);
         if bverts.is_empty() {
             return;
         }
@@ -1527,6 +1538,12 @@ fn eliminate_t_junctions(mesh: &mut PolyMesh, seg_tol: f64) {
                 let ab = b - a;
                 let ab_len_sq = ab.len_sq();
                 if ab_len_sq < end_tol_sq * 4.0 {
+                    continue;
+                }
+                // Only an open edge has a T-junction. A closed one stays whole even when a vertex
+                // lies within `seg_tol` of it (past a neighbouring sliver thinner than `seg_tol`):
+                // splitting it on one side only would open it.
+                if bedges.binary_search(&edge_key(tri[ei], tri[(ei + 1) % 3])).is_err() {
                     continue;
                 }
                 let e_min = a.min(b) - Vec3::splat(pad);
