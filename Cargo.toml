@@ -7,6 +7,8 @@ members = [
     "crates/forma-mcp",
     "crates/forma-server",
     "crates/forma-wasm",
+    "crates/cadnap-query",
+    "crates/cadnap-wasm",
 ]
 default-members = [
     "crates/forma-core",

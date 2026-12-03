@@ -1,5 +1,7 @@
 # Forma
 
+> **cadnap** is Mixloom's modified fork of [wrong-nebula/forma](https://github.com/wrong-nebula/forma), under the same GPL-3.0-or-later licence. Mixloom's additions: `crates/cadnap-query` (geometry queries over many closed meshes, as WebAssembly) and `forma_core::boolean::contact` (touch versus overlap).
+
 **A ~1.7 MB native / ~0.8 MB WASM pure-Rust headless 3D polyhedral modeling engine built for AI agents — CLI, WASM, and MCP server.**
 
 <p align="center">
