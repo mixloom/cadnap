@@ -680,11 +680,13 @@ fn classify_point_vs_mesh(
     other_bvh: &TriBvh,
     local_cands: &[u32],
 ) -> Loc {
-    // Check if `p` lies on a coplanar triangle of `other`
+    // Check if `p` lies on a coplanar triangle of `other`, by the normal test `subdivide_tri_local`
+    // splits with: a nearly parallel pair it cut along their crossing line is classified by winding
+    // on both sides of it, never as coplanar on the fragments that happen to lie within 1e-5 of it.
     for &ci in local_cands {
         let tb = &other_tris[ci as usize];
         let dn = n_p.dot(tb.normal);
-        if dn.abs() > 1.0 - 1e-5 && (tb.normal.dot(p) - tb.w).abs() < 1e-5 {
+        if dn.abs() > 1.0 - 1e-6 && (tb.normal.dot(p) - tb.w).abs() < 1e-5 {
             if point_in_tri_3d(p, tb) {
                 return if dn > 0.0 {
                     Loc::CoplanarSame
