@@ -1,10 +1,74 @@
 //! cadnap-solid: the generic solid ops forma-core lacks, on its closed `PolyMesh`: read one from
-//! triangles, move it by a 4x4 matrix, and cut its faces along planes so each piece of a face lies
-//! on one side of every plane (to give the pieces different finishes). `cadnap-wasm` exports them
-//! with forma-core's own (prism, box, booleans, volume, bounds) as one `Solid`.
+//! triangles, move it by a 4x4 matrix, cut its faces along planes so each piece of a face lies on
+//! one side of every plane (to give the pieces different finishes), its section at a height as
+//! segments, and its connected pieces. `cadnap-wasm` exports them with forma-core's own (prism,
+//! box, booleans, volume, bounds) as one `Solid`.
 
 use forma_core::math::Vec3;
 use forma_core::PolyMesh;
+
+/// Where the plane `z` crosses `mesh`'s faces: one segment `[x0, y0, x1, y1]` per face it crosses,
+/// a corner on the plane counted above it (so a face lying in the plane gives none).
+pub fn section(mesh: &PolyMesh, z: f64) -> Vec<[f64; 4]> {
+    let mut out = Vec::new();
+    for fi in 0..mesh.faces.len() {
+        for tri in mesh.triangulate_face(fi) {
+            let v = tri.map(|i| mesh.verts[i]);
+            let mut ends = Vec::with_capacity(2);
+            for k in 0..3 {
+                let (p, q) = (v[k], v[(k + 1) % 3]);
+                if (p.z >= z) != (q.z >= z) {
+                    let x = p.lerp(q, (z - p.z) / (q.z - p.z));
+                    ends.push((x.x, x.y));
+                }
+            }
+            if let [a, b] = ends[..] {
+                if (a.0 - b.0).hypot(a.1 - b.1) > 1e-9 {
+                    out.push([a.0, a.1, b.0, b.1]);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `mesh`'s connected pieces (faces joined through shared vertices), each its own mesh.
+pub fn components(mesh: &PolyMesh) -> Vec<PolyMesh> {
+    let mut parent: Vec<usize> = (0..mesh.verts.len()).collect();
+    fn root(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    for face in &mesh.faces {
+        for w in face.verts.windows(2) {
+            let (a, b) = (root(&mut parent, w[0]), root(&mut parent, w[1]));
+            parent[a] = b;
+        }
+    }
+    let mut pieces: Vec<(usize, PolyMesh, Vec<Option<usize>>)> = Vec::new();
+    for face in &mesh.faces {
+        let Some(&first) = face.verts.first() else { continue };
+        let r = root(&mut parent, first);
+        let k = match pieces.iter().position(|(id, ..)| *id == r) {
+            Some(k) => k,
+            None => {
+                pieces.push((r, PolyMesh::new(), vec![None; mesh.verts.len()]));
+                pieces.len() - 1
+            }
+        };
+        let (_, piece, map) = &mut pieces[k];
+        let ids: Vec<usize> = face
+            .verts
+            .iter()
+            .map(|&v| *map[v].get_or_insert_with(|| piece.add_vert(mesh.verts[v])))
+            .collect();
+        piece.add_face(ids, 0, None);
+    }
+    pieces.into_iter().map(|(_, piece, _)| piece).collect()
+}
 
 /// Vertices closer than this are one when a solid is read from triangles or its faces are cut.
 pub const WELD: f64 = 1e-6;
@@ -101,5 +165,16 @@ mod tests {
             let s: Vec<f64> = face.verts.iter().map(|&i| mesh.verts[i].dot(n) - 0.25).collect();
             assert!(!(s.iter().any(|&x| x > 1e-9) && s.iter().any(|&x| x < -1e-9)), "a face crosses the plane");
         }
+    }
+
+    #[test]
+    fn two_apart_boxes_are_two_pieces_and_a_section_runs_round_each() {
+        let mut both = make_box(2.0, 2.0, 2.0, 0);
+        let mut other = make_box(2.0, 2.0, 2.0, 0);
+        other.translate(Vec3::new(5.0, 0.0, 0.0));
+        both.append_mesh(&other);
+        assert_eq!(components(&both).len(), 2);
+        let length: f64 = section(&both, 0.25).iter().map(|s| (s[2] - s[0]).hypot(s[3] - s[1])).sum();
+        assert!((length - 16.0).abs() < 1e-9);
     }
 }

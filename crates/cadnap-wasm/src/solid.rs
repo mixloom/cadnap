@@ -85,6 +85,16 @@ impl Solid {
         Solid(planes.chunks_exact(4).fold(self.0.clone(), |mesh, p| cadnap_solid::split(&mesh, Vec3::new(p[0], p[1], p[2]), p[3])))
     }
 
+    /// Where the plane `z` crosses it: four numbers a segment (`x0, y0, x1, y1`; `cadnap_solid::section`).
+    pub fn section(&self, z: f64) -> Vec<f64> {
+        cadnap_solid::section(&self.0, z).concat()
+    }
+
+    /// Its connected pieces, each a solid.
+    pub fn components(&self) -> Vec<Solid> {
+        cadnap_solid::components(&self.0).into_iter().map(Solid).collect()
+    }
+
     /// Its triangles, wound outward: nine numbers each (three corners, x, y, z).
     pub fn triangles(&self) -> Vec<f64> {
         let mut out = Vec::new();
