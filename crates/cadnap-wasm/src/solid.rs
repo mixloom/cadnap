@@ -1,15 +1,42 @@
-//! One closed solid (forma-core's `PolyMesh`): made, moved, combined and measured by forma-core
-//! and `cadnap_solid`, its faces cut along planes, its triangles handed back.
+//! One closed solid (forma-core's `PolyMesh`): made, moved, combined, bevelled and measured by
+//! forma-core and `cadnap_solid`, checked closed, its faces cut along planes, its triangles handed
+//! back (bare, or one vertex per face corner with normals).
 
 use forma_core::boolean::{boolean_op, BoolOp};
 use forma_core::math::Vec3;
-use forma_core::primitives::{make_box, make_extrude_2d};
-use forma_core::PolyMesh;
+use forma_core::ops::bevel_edges;
+use forma_core::primitives::{make_box, make_cone, make_extrude_2d};
+use forma_core::{EdgeSelector, MeshInvariants, PolyMesh};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
 #[derive(Clone)]
 pub struct Solid(PolyMesh);
+
+/// A solid's triangles, one vertex per face corner (`Solid::corners`): x, y, z positions and
+/// normals per vertex, three vertex indices per triangle.
+#[wasm_bindgen]
+pub struct Corners {
+    positions: Vec<f32>,
+    normals: Vec<f32>,
+    indices: Vec<u32>,
+}
+
+#[wasm_bindgen]
+impl Corners {
+    #[wasm_bindgen(getter)]
+    pub fn positions(&self) -> Vec<f32> {
+        self.positions.clone()
+    }
+    #[wasm_bindgen(getter)]
+    pub fn normals(&self) -> Vec<f32> {
+        self.normals.clone()
+    }
+    #[wasm_bindgen(getter)]
+    pub fn indices(&self) -> Vec<u32> {
+        self.indices.clone()
+    }
+}
 
 fn err(message: impl AsRef<str>) -> JsError {
     JsError::new(message.as_ref())
@@ -93,6 +120,53 @@ impl Solid {
     /// Its connected pieces, each a solid.
     pub fn components(&self) -> Vec<Solid> {
         cadnap_solid::components(&self.0).into_iter().map(Solid).collect()
+    }
+
+    /// A cone (a cylinder when `r0 = r1`) round the z axis from z = 0 (radius `r0`) to z = `h`
+    /// (radius `r1`), its round made of `segments` sides.
+    pub fn cone(r0: f64, r1: f64, h: f64, segments: u32) -> Result<Solid, JsError> {
+        let mut mesh = make_cone(r0, r1, h, segments as usize, 0);
+        if mesh.faces.is_empty() {
+            return Err(err(format!("cone needs a height above 0 and a radius: got r0 {r0}, r1 {r1}, h {h}")));
+        }
+        mesh.translate(Vec3::new(0.0, 0.0, h / 2.0));
+        Ok(Solid(mesh))
+    }
+
+    /// Its edges that `edges` picks (`all`, `vertical`, `horizontal`, `top_rim`, `bottom_rim`,
+    /// `outer_rim`, `sharp:<degrees>`) bevelled `width`, in `segments` steps.
+    pub fn bevel(&self, edges: &str, width: f64, segments: u32) -> Result<Solid, JsError> {
+        let selector = EdgeSelector::parse_simple(edges).map_err(err)?;
+        bevel_edges(&self.0, &selector, width, segments as usize, 0).map(Solid).map_err(err)
+    }
+
+    /// Why it is no closed solid (open, inside out, non-manifold, or of no volume); none when it is one.
+    #[wasm_bindgen(js_name = whyNotSolid)]
+    pub fn why_not_solid(&self) -> Option<String> {
+        if self.0.faces.is_empty() {
+            return Some("it is empty".into());
+        }
+        let inv = MeshInvariants::compute(&self.0);
+        (!inv.is_valid_solid()).then(|| inv.summary_line("it").trim_start_matches("- ").to_string())
+    }
+
+    /// Its triangles with one vertex per face corner, each with its shading normal (as Blender's
+    /// loops): what a renderer and a GLB take.
+    pub fn corners(&self) -> Corners {
+        let normals = self.0.compute_corner_normals();
+        let mut out = Corners { positions: Vec::new(), normals: Vec::new(), indices: Vec::new() };
+        for (fi, face) in self.0.faces.iter().enumerate() {
+            let start = (out.positions.len() / 3) as u32;
+            for (ci, &vi) in face.verts.iter().enumerate() {
+                let (p, n) = (self.0.verts[vi], normals[fi][ci]);
+                out.positions.extend([p.x as f32, p.y as f32, p.z as f32]);
+                out.normals.extend([n.x as f32, n.y as f32, n.z as f32]);
+            }
+            for tri in self.0.triangulate_face_corners(fi) {
+                out.indices.extend(tri.iter().map(|&c| start + c as u32));
+            }
+        }
+        out
     }
 
     /// Its triangles, wound outward: nine numbers each (three corners, x, y, z).
