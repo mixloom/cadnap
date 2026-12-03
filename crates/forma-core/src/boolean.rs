@@ -2029,6 +2029,147 @@ fn surface_sample_decisive(container: &PolyMesh, probe: &PolyMesh, want_inside: 
     None
 }
 
+/// The length two operands are divided by around their combined box's `center`, from that box's
+/// longest side `scale`, and whether they need it at all.
+fn normalization(bb_a: &Aabb, bb_b: &Aabb, center: Vec3, scale: f64) -> (f64, bool) {
+    // The kernel's weld/coplanarity tolerances are absolute in normalized space, so they must
+    // be small against the smallest operand feature, not against the combined extent: a 2 mm
+    // cutter in a 10 m part normalized to the part would fall below them and be dropped whole.
+    // When the extents are far apart, normalize to the thinnest operand dimension instead.
+    let feature = {
+        let floor = scale * 1e-12;
+        let mut f = scale;
+        for bb in [bb_a, bb_b] {
+            let s = bb.size();
+            for d in [s.x, s.y, s.z] {
+                if d > floor && d < f {
+                    f = d;
+                }
+            }
+        }
+        f
+    };
+    let extreme_ratio = scale > BOOL_FEATURE_RATIO * feature;
+    let scale = if extreme_ratio {
+        (feature * BOOL_FEATURE_RATIO).max(scale / BOOL_MAX_NORM_EXTENT)
+    } else {
+        scale
+    };
+    // Normalize both operands around their combined AABB center whenever the geometry is far
+    // from unit scale, far from the origin, or has an extreme part/tool feature ratio.
+    (scale, scale < 0.25 || scale > 8.0 || center.len() > 1e3 || extreme_ratio)
+}
+
+/// Where one side's surface lies against the other closed mesh, as areas.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SideContact {
+    /// Strictly inside the other.
+    pub inside: f64,
+    /// On the other's surface, facing the same way.
+    pub same: f64,
+    /// On the other's surface, facing the other way: where the two touch.
+    pub opposite: f64,
+}
+
+/// What two closed meshes share: each one's surface split where it crosses the other's and
+/// classified as `boolean_op` splits and classifies it, and the volume both enclose. Touching is
+/// not overlap: faces that lie on each other facing opposite ways count as `opposite` area and
+/// enclose nothing, which is how solids that only touch differ from solids that pass into each other.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Contact {
+    pub a: SideContact,
+    pub b: SideContact,
+    /// The volume of `a ∩ b`, and its box (empty when it has none).
+    pub shared: f64,
+    pub shared_box: Aabb,
+}
+
+pub fn contact(a: &PolyMesh, b: &PolyMesh) -> Contact {
+    let mut out = Contact { a: SideContact::default(), b: SideContact::default(), shared: 0.0, shared_box: Aabb::empty() };
+    let (bb_a, bb_b) = (a.aabb(), b.aabb());
+    if !bb_a.is_valid() || !bb_b.is_valid() {
+        return out;
+    }
+    let (cmin, cmax) = (bb_a.min.min(bb_b.min), bb_a.max.max(bb_b.max));
+    let center = (cmin + cmax) * 0.5;
+    let ext = cmax - cmin;
+    let scale = ext.x.max(ext.y).max(ext.z).max(1e-9);
+    if !bb_a.overlaps(&bb_b, 1e-5 * scale) {
+        return out;
+    }
+    let (scale, needs_norm) = normalization(&bb_a, &bb_b, center, scale);
+    let (center, scale) = if needs_norm { (center, scale) } else { (Vec3::ZERO, 1.0) };
+    let normalized = |m: &PolyMesh| {
+        let mut n = m.clone();
+        for v in &mut n.verts {
+            *v = (*v - center) * (1.0 / scale);
+        }
+        n
+    };
+    let mut tags: Vec<SmallVec<[String; 2]>> = Vec::new();
+    let tris_a = extract_tris(&normalized(a), None, &[], &mut tags);
+    let tris_b = extract_tris(&normalized(b), None, &[], &mut tags);
+    let (bvh_a, bvh_b) = (TriBvh::build(&tris_a), TriBvh::build(&tris_b));
+    let mut shared = 0.0;
+    let mut shared_box = Aabb::empty();
+    for (is_a, src, other, other_bvh) in [(true, &tris_a, &tris_b, &bvh_b), (false, &tris_b, &tris_a, &bvh_a)] {
+        let side = if is_a { &mut out.a } else { &mut out.b };
+        measure_side(src, other, other_bvh, is_a, side, &mut shared, &mut shared_box);
+        side.inside *= scale * scale;
+        side.same *= scale * scale;
+        side.opposite *= scale * scale;
+    }
+    out.shared = shared * scale * scale * scale;
+    if shared_box.is_valid() {
+        out.shared_box = Aabb { min: shared_box.min * scale + center, max: shared_box.max * scale + center };
+    }
+    out
+}
+
+/// Into `side`, where `src`'s surface lies against `other`, split as `process_csg_side` splits it;
+/// into `shared` and `shared_box`, the volume and box of the pieces that bound `a ∩ b`.
+fn measure_side(src: &[Tri], other: &[Tri], other_bvh: &TriBvh, is_a: bool, side: &mut SideContact, shared: &mut f64, shared_box: &mut Aabb) {
+    let mut cands: Vec<u32> = Vec::with_capacity(32);
+    let mut scratch_a: Vec<(PolyVerts, Aabb)> = Vec::with_capacity(16);
+    let mut scratch_b: Vec<(PolyVerts, Aabb)> = Vec::with_capacity(16);
+    let mut cuts: Vec<CutPlane> = Vec::with_capacity(16);
+    let mut add = |poly: &[Vec3], loc: Loc| {
+        let (mut area2, mut vol6) = (0.0, 0.0);
+        for k in 1..poly.len().saturating_sub(1) {
+            let (p, q, r) = (poly[0], poly[k], poly[k + 1]);
+            area2 += (q - p).cross(r - p).len();
+            vol6 += p.dot(q.cross(r));
+        }
+        match loc {
+            Loc::Inside => side.inside += area2 / 2.0,
+            Loc::CoplanarSame => side.same += area2 / 2.0,
+            Loc::CoplanarOpp => side.opposite += area2 / 2.0,
+            Loc::Outside => {}
+        }
+        if keep_decision(BoolOp::Intersect, is_a, loc).is_some() {
+            *shared += vol6 / 6.0;
+            for &v in poly {
+                shared_box.include(v);
+            }
+        }
+    };
+    for t in src {
+        if !t.aabb.overlaps(&other_bvh.root_aabb, 1e-5) {
+            continue;
+        }
+        other_bvh.query_aabb(&t.aabb, 1e-5, &mut cands);
+        if cands.is_empty() {
+            add(&t.v, if other_bvh.point_inside(other, t.centroid) { Loc::Inside } else { Loc::Outside });
+            continue;
+        }
+        subdivide_tri_local(t, &cands, other, &mut scratch_a, &mut scratch_b, &mut cuts);
+        for (poly, _) in &scratch_a {
+            let c = poly.iter().fold(Vec3::ZERO, |s, &v| s + v) / (poly.len() as f64);
+            add(poly, classify_point_vs_mesh(c, t.normal, other, other_bvh, &cands));
+        }
+    }
+}
+
 fn boolean_op_unchecked(
     a: &PolyMesh,
     b: &PolyMesh,
@@ -2071,32 +2212,7 @@ fn boolean_op_unchecked(
         });
     }
 
-    // The kernel's weld/coplanarity tolerances are absolute in normalized space, so they must
-    // be small against the smallest operand feature, not against the combined extent: a 2 mm
-    // cutter in a 10 m part normalized to the part would fall below them and be dropped whole.
-    // When the extents are far apart, normalize to the thinnest operand dimension instead.
-    let feature = {
-        let floor = scale * 1e-12;
-        let mut f = scale;
-        for bb in [&bb_a, &bb_b] {
-            let s = bb.size();
-            for d in [s.x, s.y, s.z] {
-                if d > floor && d < f {
-                    f = d;
-                }
-            }
-        }
-        f
-    };
-    let extreme_ratio = scale > BOOL_FEATURE_RATIO * feature;
-    let scale = if extreme_ratio {
-        (feature * BOOL_FEATURE_RATIO).max(scale / BOOL_MAX_NORM_EXTENT)
-    } else {
-        scale
-    };
-    // Normalize both operands around their combined AABB center whenever the geometry is far
-    // from unit scale, far from the origin, or has an extreme part/tool feature ratio.
-    let needs_norm = scale < 0.25 || scale > 8.0 || center.len() > 1e3 || extreme_ratio;
+    let (scale, needs_norm) = normalization(&bb_a, &bb_b, center, scale);
     let (an_buf, bn_buf);
     let (a_ref, b_ref): (&PolyMesh, &PolyMesh) = if needs_norm {
         let inv_scale = 1.0 / scale;
