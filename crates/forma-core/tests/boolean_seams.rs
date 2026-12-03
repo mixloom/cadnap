@@ -96,14 +96,14 @@ fn drill_seeded(seed: u64, holes: usize, faces: &[usize]) {
 
 #[test]
 fn many_holes_in_one_face_leave_a_closed_board() {
-    for seed in 0..8 {
+    for seed in 0..20 {
         drill_seeded(seed, 24, &[0]);
     }
 }
 
 #[test]
 fn many_holes_in_several_faces_leave_a_closed_board() {
-    for seed in 100..106 {
+    for seed in 110..120 {
         drill_seeded(seed, 24, &[0, 1, 2, 3]);
     }
 }
