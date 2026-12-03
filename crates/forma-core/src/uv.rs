@@ -351,23 +351,24 @@ fn solve_chart_lscm(mesh: &PolyMesh, faces: &[usize]) -> Chart {
                 let p2 = mesh.verts[local_to_global[i2]];
                 let e1 = p1 - p0;
                 let e2 = p2 - p0;
-                let l1 = e1.len();
-                if l1 < 1e-12 { continue; }
-                let x_ax = e1 / l1;
+                let l1_sq = e1.len_sq();
+                if l1_sq < 1e-24 { continue; }
                 let n_tri = e1.cross(e2);
-                let area2 = n_tri.len();
-                if area2 < 1e-12 { continue; }
-                let y_ax = (n_tri / area2).cross(x_ax);
+                let area2_sq = n_tri.len_sq();
+                if area2_sq < 1e-24 { continue; }
 
-                let x1 = l1;
-                let x2 = e2.dot(x_ax);
-                let y2 = e2.dot(y_ax);
-                let inv_sqrt_a = 1.0 / (area2 * 0.5).sqrt().max(1e-9);
+                // Scalar triple product identity: y2 = e2 · ((n_tri/area2) × (e1/l1)) = area2 / l1 > 0,
+                // so x1 * y2 = area2 > 0, sgn = +1, denom = area2, and gx = [-1/l1, 1/l1, 0].
+                let l1 = l1_sq.sqrt();
+                let inv_l1 = 1.0 / l1;
+                let area2 = area2_sq.sqrt();
+                let inv_sqrt_a = 1.0 / (area2 * 0.5).sqrt();
+                let inv_l1_s = inv_l1 * inv_sqrt_a;
+                let inv_a2_s = inv_sqrt_a / area2;
+                let x2 = e2.dot(e1) * inv_l1;
 
-                let denom = (x1 * y2).abs().max(1e-12);
-                let sgn = if x1 * y2 >= 0.0 { 1.0 } else { -1.0 };
-                let gx = [-y2 * sgn / denom, y2 * sgn / denom, 0.0];
-                let gy = [(x2 - x1) * sgn / denom, -x2 * sgn / denom, x1 * sgn / denom];
+                let gx = [-inv_l1_s, inv_l1_s, 0.0];
+                let gy = [(x2 - l1) * inv_a2_s, -x2 * inv_a2_s, l1 * inv_a2_s];
 
                 let vs = [i0, i1, i2];
                 for row_kind in 0..2 {
@@ -376,9 +377,9 @@ fn solve_chart_lscm(mesh: &PolyMesh, faces: &[usize]) -> Chart {
                     let mut rhs = 0.0f64;
                     for k in 0..3 {
                         let (cu, cv) = if row_kind == 0 {
-                            (gx[k] * inv_sqrt_a, -gy[k] * inv_sqrt_a)
+                            (gx[k], -gy[k])
                         } else {
-                            (gy[k] * inv_sqrt_a, gx[k] * inv_sqrt_a)
+                            (gy[k], gx[k])
                         };
                         let vi = vs[k];
                         if free_map[vi] == usize::MAX {
@@ -529,7 +530,7 @@ fn solve_chart_lscm(mesh: &PolyMesh, faces: &[usize]) -> Chart {
         hull.extend(upper);
     }
     let test_pts: &[[f64; 2]] = if hull.len() >= 3 { &hull } else { &uvs };
-    let mut best_ang = 0.0f64;
+    let mut best_sc = (0.0f64, 1.0f64);
     let mut best_bb_area = f64::INFINITY;
     if hull.len() >= 3 {
         let nh = hull.len();
@@ -538,9 +539,11 @@ fn solve_chart_lscm(mesh: &PolyMesh, faces: &[usize]) -> Chart {
             let b = hull[(i + 1) % nh];
             let dx = b[0] - a[0];
             let dy = b[1] - a[1];
-            if dx * dx + dy * dy < 1e-18 { continue; }
-            let ang = -dy.atan2(dx);
-            let (s, c) = ang.sin_cos();
+            let len_sq = dx * dx + dy * dy;
+            if len_sq < 1e-18 { continue; }
+            let inv_l = 1.0 / len_sq.sqrt();
+            let c = dx * inv_l;
+            let s = -dy * inv_l;
             let (mut min_u, mut max_u) = (f64::INFINITY, f64::NEG_INFINITY);
             let (mut min_v, mut max_v) = (f64::INFINITY, f64::NEG_INFINITY);
             for &[u, v] in test_pts {
@@ -552,13 +555,11 @@ fn solve_chart_lscm(mesh: &PolyMesh, faces: &[usize]) -> Chart {
             let area = (max_u - min_u) * (max_v - min_v);
             if area < best_bb_area {
                 best_bb_area = area;
-                best_ang = ang;
+                best_sc = (s, c);
             }
         }
-    } else {
-        best_ang = 0.0;
     }
-    let (s, c) = best_ang.sin_cos();
+    let (s, c) = best_sc;
     let (mut min_u, mut max_u) = (f64::INFINITY, f64::NEG_INFINITY);
     let (mut min_v, mut max_v) = (f64::INFINITY, f64::NEG_INFINITY);
     for uv in &mut uvs {

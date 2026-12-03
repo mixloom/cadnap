@@ -34,7 +34,9 @@ pub fn remesh_voxel(mesh: &PolyMesh, voxel_size: f64, op_id: u32) -> Result<Poly
 
     // Collect triangles and project onto every `(y, z)` scanline with tiny deterministic jitter
     // so rays never graze exact vertices or edges (Simulation of Simplicity parity guarantee!).
-    let mut scanlines: Vec<Vec<f64>> = vec![Vec::new(); ny * nz];
+    // Store `(x_hit, winding_delta)` using the sign of `det = ((v1-v0) x (v2-v0)).x` so non-zero
+    // winding unions overlapping multi-shell meshes instead of XOR-hollowing them.
+    let mut scanlines: Vec<Vec<(f64, i32)>> = vec![Vec::new(); ny * nz];
     let eps_y = 1.137e-7 * h;
     let eps_z = 2.713e-7 * h;
     let inv_h = 1.0 / h;
@@ -66,24 +68,31 @@ pub fn remesh_voxel(mesh: &PolyMesh, voxel_size: f64, op_id: u32) -> Result<Poly
             let inv_det = 1.0 / det;
             let d1x = v1.x - v0.x;
             let d2x = v2.x - v0.x;
+            let delta = if det < 0.0 { 1 } else { -1 };
+
+            let a_u = d2z * inv_det;
+            let b_u = -d2y * inv_det;
+            let a_v = -d1z * inv_det;
+            let b_v = d1y * inv_det;
+            let du_dy = a_u * h;
+            let dv_dy = a_v * h;
+            let ry0 = (origin.y + eps_y - v0.y) + (y0 as f64) * h;
+            let rz_base = origin.z + eps_z - v0.z;
+            let u_base = ry0 * a_u;
+            let v_base = ry0 * a_v;
 
             for iz in z0..=z1 {
-                let pz = origin.z + (iz as f64) * h + eps_z;
-                let rz = pz - v0.z;
+                let rz = rz_base + (iz as f64) * h;
+                let mut u = u_base + rz * b_u;
+                let mut v = v_base + rz * b_v;
                 let row_off = iz * ny;
                 for iy in y0..=y1 {
-                    let py = origin.y + (iy as f64) * h + eps_y;
-                    let ry = py - v0.y;
-                    let u = (ry * d2z - rz * d2y) * inv_det;
-                    if u < 0.0 || u > 1.0 {
-                        continue;
+                    if u >= 0.0 && v >= 0.0 && u + v <= 1.0 {
+                        let x_hit = v0.x + u * d1x + v * d2x;
+                        scanlines[row_off + iy].push((x_hit, delta));
                     }
-                    let v = (d1y * rz - d1z * ry) * inv_det;
-                    if v < 0.0 || u + v > 1.0 {
-                        continue;
-                    }
-                    let x_hit = v0.x + u * d1x + v * d2x;
-                    scanlines[row_off + iy].push(x_hit);
+                    u += du_dy;
+                    v += dv_dy;
                 }
             }
         }
@@ -98,20 +107,22 @@ pub fn remesh_voxel(mesh: &PolyMesh, voxel_size: f64, op_id: u32) -> Result<Poly
             if xs.len() < 2 {
                 continue;
             }
-            xs.sort_unstable_by(|a, b| a.total_cmp(b));
+            xs.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
             let base = (iz * ny + iy) * nx;
-            let mut k = 0usize;
-            while k + 1 < xs.len() {
-                let x_in = xs[k];
-                let x_out = xs[k + 1];
-                let ix0 = (((x_in - origin.x) * inv_h).ceil() as isize).clamp(1, nx as isize - 2) as usize;
-                let ix1 = (((x_out - origin.x) * inv_h).floor() as isize).clamp(1, nx as isize - 2) as usize;
-                if ix0 <= ix1 {
-                    for ix in ix0..=ix1 {
-                        inside[base + ix] = true;
+            let mut winding = 0i32;
+            for k in 0..(xs.len() - 1) {
+                winding += xs[k].1;
+                if winding != 0 {
+                    let x_in = xs[k].0;
+                    let x_out = xs[k + 1].0;
+                    let ix0 = (((x_in - origin.x) * inv_h).ceil() as isize).clamp(1, nx as isize - 2) as usize;
+                    let ix1 = (((x_out - origin.x) * inv_h).floor() as isize).clamp(1, nx as isize - 2) as usize;
+                    if ix0 <= ix1 {
+                        for ix in ix0..=ix1 {
+                            inside[base + ix] = true;
+                        }
                     }
                 }
-                k += 2;
             }
         }
     }
@@ -211,7 +222,7 @@ pub fn remesh_voxel(mesh: &PolyMesh, voxel_size: f64, op_id: u32) -> Result<Poly
                             let xs = &scanlines[(z + dz) * ny + (y + dy)];
                             let mut best_x = mid.x;
                             let mut best_d = h * 0.6;
-                            for &xh in xs {
+                            for &(xh, _) in xs {
                                 if xh >= px0 - 1e-9 && xh <= px0 + h + 1e-9 {
                                     let d = (xh - mid.x).abs();
                                     if d < best_d {

@@ -187,6 +187,9 @@ pub fn inset_faces(
     let sel_set: HashSet<usize> = selected.iter().copied().collect();
     let mut out = PolyMesh::new();
     out.verts = mesh.verts.clone();
+    out.materials = mesh.materials.clone();
+    out.smooth_angle_deg = mesh.smooth_angle_deg;
+    out.weighted_normals = mesh.weighted_normals;
 
     for (fi, f) in mesh.faces.iter().enumerate() {
         if !sel_set.contains(&fi) {
@@ -244,18 +247,20 @@ pub fn inset_faces(
         // Rim quads
         for i in 0..n {
             let j = (i + 1) % n;
-            out.add_face(
+            let rim_fi = out.add_face(
                 smallvec![f.verts[i], f.verts[j], inner_verts[j], inner_verts[i]],
                 op_id,
                 Some("rim"),
             );
+            out.faces[rim_fi].mat_id = f.mat_id;
         }
         // Inner face
         let mut inner_tags = f.tags.clone();
         if !inner_tags.iter().any(|t| t == "inner") {
             inner_tags.push("inner".into());
         }
-        out.add_face_with_tags(inner_verts, op_id, Some(f.lineage), &inner_tags);
+        let inner_fi = out.add_face_with_tags(inner_verts, op_id, Some(f.lineage), &inner_tags);
+        out.faces[inner_fi].mat_id = f.mat_id;
     }
     out.compact_unused_verts();
     out.ensure_outward_winding();
@@ -1093,6 +1098,10 @@ fn try_bevel_z_rims(
     }
 
     let mut m = PolyMesh::new();
+    m.materials = mesh.materials.clone();
+    m.smooth_angle_deg = mesh.smooth_angle_deg;
+    m.weighted_normals = mesh.weighted_normals;
+    let uniform_mat = if mesh.materials.len() == 1 { Some(0u16) } else { None };
     let mut rings: Vec<Vec<usize>> = Vec::with_capacity(clean_rings.len());
     for (p2, z, _) in &clean_rings {
         let mut ring = Vec::with_capacity(n);
@@ -1120,6 +1129,11 @@ fn try_bevel_z_rims(
     // Top cap
     let top_f: SmallVec<[usize; 4]> = rings.last().unwrap().iter().copied().collect();
     m.add_face(top_f, op_id, Some("top"));
+    if let Some(mid) = uniform_mat {
+        for f in &mut m.faces {
+            f.mat_id = mid;
+        }
+    }
     m.ensure_outward_winding();
     Some(m)
 }
@@ -1133,6 +1147,9 @@ fn bevel_general_polyhedron(
 ) -> Result<PolyMesh, String> {
     let sel_set: HashSet<(usize, usize)> = selected_edges.iter().copied().collect();
     let mut out = PolyMesh::new();
+    out.materials = mesh.materials.clone();
+    out.smooth_angle_deg = mesh.smooth_angle_deg;
+    out.weighted_normals = mesh.weighted_normals;
     let mut face_corner_map: HashMap<(usize, usize), usize> = HashMap::new(); // (fi, orig_v) -> new_v
 
     // Shrink corners of faces adjacent to selected edges
@@ -1188,7 +1205,8 @@ fn bevel_general_polyhedron(
             face_corner_map.insert((fi, v), nvi);
             new_fv.push(nvi);
         }
-        out.add_face_with_tags(new_fv, op_id, Some(f.lineage), &f.tags);
+        let out_fi = out.add_face_with_tags(new_fv, op_id, Some(f.lineage), &f.tags);
+        out.faces[out_fi].mat_id = f.mat_id;
     }
 
     // Bridge bevel quads across every edge touching affected vertices
@@ -1404,15 +1422,16 @@ fn catmull_clark_step(mesh: &PolyMesh, crease_cos: Option<f64>, op_id: u32) -> P
         let np = if v_bnd_cnt[vi] >= 3 {
             // Sharp corner (3+ crease edges meet): pin exact vertex position!
             p
-        } else if v_bnd_cnt[vi] > 0 {
-            // Smooth crease curve: (6*P + v_prev + v_next)/8 = 0.5*P + 0.5*avg(midpoints)
-            let r = v_bnd_sum[vi] / (v_bnd_cnt[vi] as f64);
-            (r + p) * 0.5
+        } else if v_bnd_cnt[vi] == 2 {
+            // Smooth crease curve: (6*P + v_prev + v_next)/8 = 0.5*P + 0.25*(mid0 + mid1)
+            v_bnd_sum[vi] * 0.25 + p * 0.5
+        } else if v_bnd_cnt[vi] == 1 {
+            (v_bnd_sum[vi] + p) * 0.5
         } else if v_face_cnt[vi] > 0 && v_edge_cnt[vi] == v_face_cnt[vi] {
             let n = v_face_cnt[vi] as f64;
-            let f_avg = v_face_sum[vi] / n;
-            let r_avg = v_edge_sum[vi] / n;
-            (f_avg + r_avg * 2.0 + p * (n - 3.0)) / n
+            let inv_n = 1.0 / n;
+            let inv_n2 = inv_n * inv_n;
+            (v_face_sum[vi] + v_edge_sum[vi] * 2.0) * inv_n2 + p * ((n - 3.0) * inv_n)
         } else {
             p
         };
@@ -1760,23 +1779,34 @@ pub fn decimate_mesh(
     #[derive(Clone, Copy, Default)]
     struct Quadric([f64; 10]);
     impl Quadric {
-        fn add_plane(&mut self, a: f64, b: f64, c: f64, d: f64) {
-            self.0[0] += a * a; self.0[1] += a * b; self.0[2] += a * c; self.0[3] += a * d;
-            self.0[4] += b * b; self.0[5] += b * c; self.0[6] += b * d;
-            self.0[7] += c * c; self.0[8] += c * d;
-            self.0[9] += d * d;
+        #[inline]
+        fn from_plane(a: f64, b: f64, c: f64, d: f64) -> Self {
+            Self([
+                a * a, a * b, a * c, a * d,
+                b * b, b * c, b * d,
+                c * c, c * d,
+                d * d,
+            ])
         }
+        #[inline]
+        fn add_assign(&mut self, o: &Quadric) {
+            for i in 0..10 { self.0[i] += o.0[i]; }
+        }
+        #[inline]
         fn add(&self, o: &Quadric) -> Quadric {
             let mut r = Quadric::default();
             for i in 0..10 { r.0[i] = self.0[i] + o.0[i]; }
             r
         }
+        #[inline]
         fn eval(&self, p: Vec3) -> f64 {
             let (x, y, z) = (p.x, p.y, p.z);
             let q = &self.0;
-            (q[0]*x*x + 2.0*q[1]*x*y + 2.0*q[2]*x*z + 2.0*q[3]*x
-             + q[4]*y*y + 2.0*q[5]*y*z + 2.0*q[6]*y
-             + q[7]*z*z + 2.0*q[8]*z + q[9]).max(0.0)
+            (x * (q[0] * x + 2.0 * (q[1] * y + q[2] * z + q[3]))
+                + y * (q[4] * y + 2.0 * (q[5] * z + q[6]))
+                + z * (q[7] * z + 2.0 * q[8])
+                + q[9])
+            .max(0.0)
         }
     }
 
@@ -1792,11 +1822,12 @@ pub fn decimate_mesh(
         let cr = (p1 - p0).cross(p2 - p0);
         let area2 = cr.len();
         if area2 > 1e-12 {
-            let n = cr / area2;
-            let w_sqrt = (area2 * 0.5).sqrt().max(1e-4);
-            let d = -n.dot(p0);
+            let scale = (area2 * 0.5).sqrt().max(1e-4) / area2;
+            let nw = cr * scale;
+            let dw = -nw.dot(p0);
+            let pq = Quadric::from_plane(nw.x, nw.y, nw.z, dw);
             for &vi in t {
-                quadrics[vi].add_plane(n.x * w_sqrt, n.y * w_sqrt, n.z * w_sqrt, d * w_sqrt);
+                quadrics[vi].add_assign(&pq);
             }
         }
         for &vi in t {
@@ -1928,9 +1959,37 @@ pub fn decimate_mesh(
             }
         }
 
-        // Edelsbrunner Link-Condition: lk(u) ∩ lk(v) must equal the 2 opposite vertices of shared tris
-        let common = nbrs_u.iter().filter(|w| **w != v && nbrs_v.contains(w)).count();
+        // Full Edelsbrunner Link-Condition:
+        // 0-simplex: lk(u) ∩ lk(v) must equal the 2 opposite vertices (c0, c1) of the shared tris.
+        // 1-simplex: (c0, c1) cannot simultaneously form surviving triangles with both u and v
+        // (which collapses a 4-tri tetrahedron component into two zero-volume opposing triangles).
+        let mut common_verts = [0usize; 2];
+        let mut common = 0usize;
+        for &w in &nbrs_u {
+            if w != v && nbrs_v.contains(&w) {
+                if common < 2 {
+                    common_verts[common] = w;
+                }
+                common += 1;
+            }
+        }
         if common != 2 {
+            continue;
+        }
+        let (c0, c1) = (common_verts[0], common_verts[1]);
+        let u_has_c0c1 = v_tris[u].iter().any(|&ti| {
+            alive_tri[ti] && {
+                let t = tris[ti].0;
+                t.contains(&c0) && t.contains(&c1)
+            }
+        });
+        let v_has_c0c1 = v_tris[v].iter().any(|&ti| {
+            alive_tri[ti] && {
+                let t = tris[ti].0;
+                t.contains(&c0) && t.contains(&c1)
+            }
+        });
+        if u_has_c0c1 && v_has_c0c1 {
             continue;
         }
 
