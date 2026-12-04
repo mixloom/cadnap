@@ -10,6 +10,7 @@ members = [
     "crates/cadnap-query",
     "crates/cadnap-solid",
     "crates/cadnap-wasm",
+    "crates/forma-print",
 ]
 default-members = [
     "crates/forma-core",
@@ -19,7 +20,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.4.4"
+version = "0.4.5"
 edition = "2021"
 license = "GPL-3.0-or-later"
 
