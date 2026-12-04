@@ -158,4 +158,24 @@ mod tests {
         let (volume, centroid) = mass(&lower);
         assert!((volume - 180000.0).abs() < 1e-6 && (centroid.z - 9.0).abs() < 1e-9);
     }
+
+    #[test]
+    fn boxes_side_by_side_share_no_volume_where_their_bottoms_lie_in_one_plane() {
+        let left = block([0.0, 0.0, 0.0], [2.0, 100.0, 10.0]);
+        // A box against its side, its bottom split with a needle from (2, 50) whose long edges meet
+        // at 1e-5 rad: past that corner, inside `left`'s bottom, they lie within 1e-7 of each other.
+        let mut right = block([2.0, 50.0, 0.0], [100.0, 60.0, 10.0]).0.remove(0).0;
+        right.faces.retain(|f| f.verts.iter().any(|&v| right.verts[v].z != 0.0));
+        let [c0, c1, c2, c3, p, q] = [[2.0, 50.0], [100.0, 50.0], [100.0, 60.0], [2.0, 60.0], [90.0, 53.0], [90.0, 53.001]].map(|[x, y]| right.add_vert(Vec3::new(x, y, 0.0)));
+        for t in [[c0, c1, p], [c1, c2, p], [p, c2, q], [q, c2, c3], [c0, q, c3], [c0, p, q]] {
+            right.add_face(vec![t[0], t[2], t[1]], 0, None);
+        }
+        let bounds = right.aabb();
+        let right = Body(vec![(right, bounds)]);
+        assert_eq!(overlap(&left, None, &right, None).0, 0.0);
+        // Moved 1 into it, they share 1 x 10 x 10.
+        let into = [1.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        let shared = overlap(&left, None, &right, Some(&into)).0;
+        assert!((shared - 100.0).abs() < 1e-6, "{shared}");
+    }
 }
