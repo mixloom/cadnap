@@ -15,10 +15,10 @@ const frames = Number(framesArg);
 const optional = (name, Type) => { try { return read(name, Type); } catch { return new Type(0); } };
 // The scene's material (else the cotton of run_ppf_scene.py).
 const m = optional("material.f32", Float32Array);
-const [density, young, poisson, bend, sx, sy] = m.length ? m : [1.0, 5500.0, 0.35, 4.3, 1.0, 1.0];
+const [density, young, poisson, bend, sx, sy, warp = 0, weft = 0, pressure = 0] = m.length ? m : [1.0, 5500.0, 0.35, 4.3, 1.0, 1.0];
 const V = read("V.f32", Float32Array), F = read("F.u32", Uint32Array);
 const cloth = new Cloth(V, F, optional("UV.f32", Float32Array), new Uint32Array([V.length / 3, F.length / 3]),
-  new Float32Array([density, young, poisson, bend, sx, sy, 1e-3, 0]), read("pin.u32", Uint32Array),
+  new Float32Array([density, young, poisson, bend, warp, weft, sx, sy, pressure, 1e-3, 0]), read("pin.u32", Uint32Array),
   read("BV.f32", Float32Array), read("BF.u32", Uint32Array), new Float32Array([1e-3, 0]),
   optional("stitch.u32", Uint32Array), optional("stitch_k.f32", Float32Array));
 const all = [cloth.frame(0)];

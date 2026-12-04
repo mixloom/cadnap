@@ -3,8 +3,9 @@
 //! The scene dir holds raw little-endian arrays: V.f32 F.u32 pin.u32, and optionally BV.f32 +
 //! BF.u32 (a static mesh), pin_delta.f32 + pin_time.f32 (the pins move linearly by their delta
 //! between the two times), wall.f32 (a point and a normal), sphere.f32 (a center and a radius),
-//! material.f32 (density, young, poisson, bend, shrink-x, shrink-y; else the cotton of
-//! run_ppf_scene.py), UV.f32 (per vertex) and stitch.u32 + stitch_k.f32 (two vertices and a
+//! material.f32 (density, young, poisson, bend, shrink-x, shrink-y, and optionally bend-warp,
+//! bend-weft and pressure; else the cotton of run_ppf_scene.py), UV.f32 (per vertex) and
+//! stitch.u32 + stitch_k.f32 (two vertices and a
 //! stiffness per stitch). Writes every frame's vertices (f32, frame 0
 //! first) to <out file> and prints the stepping time as JSON.
 
@@ -40,6 +41,9 @@ fn main() {
         young: m[1],
         poisson: m[2],
         bend: m[3],
+        bend_warp: m.get(6).copied().unwrap_or(0.0),
+        bend_weft: m.get(7).copied().unwrap_or(0.0),
+        pressure: m.get(8).copied().unwrap_or(0.0),
         shrink_x: m[4],
         shrink_y: m[5],
         contact_gap: 1e-3,

@@ -19,8 +19,9 @@ fn triangles(ids: &[u32]) -> Vec<[u32; 3]> {
 impl Cloth {
     /// Shells (`vertices` x, y, z; `faces` three indices each, into its own shell's vertices; `uv`
     /// two numbers per vertex, or empty), one after another, each taking the vertex and face count
-    /// `shells` gives it in turn and its eight `materials` numbers: density, young, poisson, bend,
-    /// shrink-x, shrink-y, contact gap and contact offset, in ppf's units (`cadnap_cloth::Material`).
+    /// `shells` gives it in turn and its eleven `materials` numbers: density, young, poisson, bend,
+    /// bend-warp, bend-weft, shrink-x, shrink-y, pressure, contact gap and contact offset, in ppf's
+    /// units (`cadnap_cloth::Material`).
     /// `pins` (vertices across all shells) are held in place; it falls onto a static `collider` mesh
     /// whose contact gap and offset are `collider_reach`. Each stitch is two `stitch_vertices`
     /// (across all shells) and one `stitch_stiffness` (`cadnap_cloth::Stitch`).
@@ -46,13 +47,13 @@ impl Cloth {
         let (vertex_count, face_count) =
             counts.iter().fold((0, 0), |(v, f), c| (v + c[0], f + c[1]));
         if shells.len() % 2 != 0
-            || materials.len() != 8 * counts.len()
+            || materials.len() != 11 * counts.len()
             || vertices.len() != 3 * vertex_count
             || faces.len() != 3 * face_count
             || !(uv.is_empty() || uv.len() == 2 * vertex_count)
         {
             return Err(JsError::new(
-                "each shell takes a vertex and a face count and eight material numbers, which its vertices, faces and uv must fill",
+                "each shell takes a vertex and a face count and eleven material numbers, which its vertices, faces and uv must fill",
             ));
         }
         let [contact_gap, contact_offset] = collider_reach
@@ -66,7 +67,7 @@ impl Cloth {
         let (mut v, mut f) = (0, 0);
         let shells = counts
             .iter()
-            .zip(materials.chunks_exact(8))
+            .zip(materials.chunks_exact(11))
             .map(|(&[nv, nf], m)| {
                 let shell = Shell {
                     vertices: points(&vertices[3 * v..3 * (v + nv)]),
@@ -82,10 +83,13 @@ impl Cloth {
                         young: m[1],
                         poisson: m[2],
                         bend: m[3],
-                        shrink_x: m[4],
-                        shrink_y: m[5],
-                        contact_gap: m[6],
-                        contact_offset: m[7],
+                        bend_warp: m[4],
+                        bend_weft: m[5],
+                        shrink_x: m[6],
+                        shrink_y: m[7],
+                        pressure: m[8],
+                        contact_gap: m[9],
+                        contact_offset: m[10],
                     },
                 };
                 (v, f) = (v + nv, f + nf);

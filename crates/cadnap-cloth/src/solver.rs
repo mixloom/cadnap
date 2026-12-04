@@ -16,6 +16,7 @@ use crate::math::{M3, V3};
 use crate::matrix::{BlockCsr, System};
 use crate::membrane;
 use crate::pcg;
+use crate::pressure;
 use crate::stitch;
 use crate::{Params, Pin, Scene, Stitch};
 
@@ -229,20 +230,27 @@ impl Solver {
     fn elastic(&mut self, y: &[V3], force: &mut [V3]) {
         let mesh = &self.mesh;
         for (i, f) in mesh.faces.iter().enumerate() {
-            if mesh.face_fixed[i] || !(mesh.face_mu[i] > 0.0) {
+            if mesh.face_fixed[i] {
                 continue;
             }
-            let (g, h) = membrane::face_force_hessian(
-                f.map(|v| y[v as usize]),
-                mesh.inv_rest[i],
-                mesh.face_mu[i],
-                mesh.face_lambda[i],
-                mesh.face_mass[i],
-            );
-            for a in 0..3 {
-                force[f[a] as usize] += g[a];
-                for b in 0..3 {
-                    self.sys.add_fixed(f[a] as usize, f[b] as usize, h[a][b]);
+            let x = f.map(|v| y[v as usize]);
+            let elastic = (mesh.face_mu[i] > 0.0).then(|| {
+                membrane::face_force_hessian(
+                    x,
+                    mesh.inv_rest[i],
+                    mesh.face_mu[i],
+                    mesh.face_lambda[i],
+                    mesh.face_mass[i],
+                )
+            });
+            let inflate = (mesh.face_pressure[i] > 0.0)
+                .then(|| pressure::force_hessian(x, mesh.face_pressure[i]));
+            for (g, h) in [elastic, inflate].into_iter().flatten() {
+                for a in 0..3 {
+                    force[f[a] as usize] += g[a];
+                    for b in 0..3 {
+                        self.sys.add_fixed(f[a] as usize, f[b] as usize, h[a][b]);
+                    }
                 }
             }
         }
