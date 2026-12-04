@@ -65,6 +65,7 @@ pub struct Mesh {
     pub vert_reach: Vec<Reach>,
     /// The pin holding each vertex, if any.
     pub vert_pin: Vec<Option<u32>>,
+    pub face_pressure: Vec<f32>,
     pub vert_faces: Adjacency,
     pub vert_edges: Adjacency,
 }
@@ -233,9 +234,10 @@ impl Mesh {
             Vec::new(),
             Vec::new(),
         );
-        // Per face: its UV corners and the material's shrink.
+        // Per face: its UV corners, and the material's shrink, warp/weft bending and pressure.
         let (mut face_uv, mut face_shrink): (Vec<Option<[[f32; 2]; 3]>>, _) =
             (Vec::new(), Vec::new());
+        let (mut face_warp, mut face_pressure) = (Vec::new(), Vec::new());
         for shell in &scene.shells {
             let base = rest.len() as u32;
             let m = shell.material;
@@ -274,6 +276,8 @@ impl Mesh {
                         .map(|uv| f.map(|v| uv[(v - base) as usize])),
                 );
                 face_shrink.push([m.shrink_x, m.shrink_y]);
+                face_warp.push([m.bend_warp, m.bend_weft]);
+                face_pressure.push(m.pressure);
                 face_reach.push(Reach {
                     ghat: m.contact_gap,
                     offset: m.contact_offset,
@@ -344,14 +348,38 @@ impl Mesh {
         let mut hinge_fixed = Vec::new();
         for (h, hf) in hinges.iter().zip(&hinge_faces) {
             hinge_length.push((rest[h[0] as usize] - rest[h[1] as usize]).norm());
-            let (mut bend, mut a, mut all_fixed) = (0.0f32, 0.0f32, true);
+            let (mut bend, mut warp, mut weft, mut a, mut all_fixed) =
+                (0.0f32, 0.0f32, 0.0f32, 0.0f32, true);
+            // sin² of the hinge edge's angle from UV x, area-weighted over both faces.
+            let (mut sin2, mut weight) = (0.0f32, 0.0f32);
             for &f in hf {
-                bend += face_area[f as usize] * face_bend[f as usize];
-                a += face_area[f as usize];
-                all_fixed = all_fixed && face_fixed[f as usize];
+                let (fa, f) = (face_area[f as usize], f as usize);
+                bend += fa * face_bend[f];
+                warp += fa * face_warp[f][0];
+                weft += fa * face_warp[f][1];
+                a += fa;
+                all_fixed = all_fixed && face_fixed[f];
+                let corner = |v: u32| faces[f].iter().position(|&w| w == v);
+                if let (Some(uv), Some(c0), Some(c1)) = (face_uv[f], corner(h[0]), corner(h[1])) {
+                    let e = [uv[c1][0] - uv[c0][0], uv[c1][1] - uv[c0][1]];
+                    let len2 = e[0] * e[0] + e[1] * e[1];
+                    if len2 > 0.0 {
+                        sin2 += fa * (e[1] * e[1] / len2);
+                        weight += fa;
+                    }
+                }
             }
+            let (warp, weft) = (warp / a, weft / a);
+            let bend = if all_fixed { 0.0 } else { bend / a };
             hinge_area.push(a);
-            hinge_bend.push(if all_fixed { 0.0 } else { bend / a });
+            hinge_bend.push(if weight > 0.0 {
+                let sin2 = sin2 / weight;
+                bend + warp * sin2 + weft * (1.0 - sin2)
+            } else if warp != 0.0 || weft != 0.0 {
+                return Err("warp/weft bending needs a shell uv".into());
+            } else {
+                bend
+            });
             hinge_fixed.push(all_fixed);
         }
         Ok(Mesh {
@@ -376,6 +404,7 @@ impl Mesh {
             vert_area,
             vert_reach,
             vert_pin,
+            face_pressure,
             vert_faces: Adjacency::from_lists(vert_faces),
             vert_edges: Adjacency::from_lists(vert_edges),
         })

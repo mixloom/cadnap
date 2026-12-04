@@ -2,7 +2,8 @@
 //! ppf-contact-solver (ZOZO Research, Apache-2.0): implicit Newton steps solved by
 //! block-Jacobi PCG, Baraff-Witkin membrane and dihedral bending, cubic-barrier contact
 //! (self, between shells, against static meshes, walls and spheres) kept penetration-free by a
-//! CCD line search over linear BVHs, with fixed and scripted pins, vertex stitches and UV shrink.
+//! CCD line search over linear BVHs, with fixed and scripted pins, vertex stitches, UV shrink,
+//! warp/weft bending and pressure.
 //!
 //! One thread, one summation order: the same scene gives the same bytes on every run.
 
@@ -17,6 +18,7 @@ mod math;
 mod matrix;
 mod membrane;
 mod pcg;
+mod pressure;
 mod solver;
 mod sphere;
 mod stitch;
@@ -32,6 +34,12 @@ pub struct Material {
     pub young: f32,
     pub poisson: f32,
     pub bend: f32,
+    /// Extra bending stiffness along the UV x (warp) and y (weft) directions, added to `bend`
+    /// by how a hinge's edge runs in UV; needs `Shell::uv`.
+    pub bend_warp: f32,
+    pub bend_weft: f32,
+    /// Inflating pressure on a closed shell, pushing along the face normals.
+    pub pressure: f32,
     /// The rest shape scaled along UV x and y (1 keeps it); needs `Shell::uv`.
     pub shrink_x: f32,
     pub shrink_y: f32,
@@ -46,7 +54,7 @@ pub struct Material {
 pub struct Shell {
     pub vertices: Vec<[f32; 3]>,
     pub faces: Vec<[u32; 3]>,
-    /// A texture coordinate per vertex: the material frame for shrink.
+    /// A texture coordinate per vertex: the material frame for shrink and warp/weft bending.
     pub uv: Option<Vec<[f32; 2]>>,
     pub material: Material,
 }

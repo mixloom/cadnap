@@ -1,6 +1,5 @@
-//! One cloth simulation (`cadnap_cloth::Solver`): a shell with fixed pins and stitches falling
-//! under gravity onto one static mesh, stepped frame by frame. Enough to run a scene from
-//! JavaScript; the app's API comes later.
+//! One cloth simulation (`cadnap_cloth::Solver`): shells, each its own material, with fixed pins and
+//! stitches falling under gravity onto one static mesh, stepped frame by frame.
 
 use cadnap_cloth::{Collider, Material, Pin, Scene, Shell, Solver, Stitch};
 use wasm_bindgen::prelude::*;
@@ -18,59 +17,87 @@ fn triangles(ids: &[u32]) -> Vec<[u32; 3]> {
 
 #[wasm_bindgen]
 impl Cloth {
-    /// A shell (`vertices` x, y, z; `faces` three indices each; `uv` two numbers per vertex, or
-    /// empty) with `pins` held in place, falling onto a static `collider` mesh. `material` is
-    /// density, young, poisson, bend, shrink-x, shrink-y, contact gap and contact offset, in ppf's
-    /// units (`cadnap_cloth::Material`); the gap and offset apply to the collider too. Each stitch
-    /// is two `stitch_vertices` and one `stitch_stiffness` (`cadnap_cloth::Stitch`).
+    /// Shells (`vertices` x, y, z; `faces` three indices each, into its own shell's vertices; `uv`
+    /// two numbers per vertex, or empty), one after another, each taking the vertex and face count
+    /// `shells` gives it in turn and its eleven `materials` numbers: density, young, poisson, bend,
+    /// bend-warp, bend-weft, shrink-x, shrink-y, pressure, contact gap and contact offset, in ppf's
+    /// units (`cadnap_cloth::Material`).
+    /// `pins` (vertices across all shells) are held in place; it falls onto a static `collider` mesh
+    /// whose contact gap and offset are `collider_reach`. Each stitch is two `stitch_vertices`
+    /// (across all shells) and one `stitch_stiffness` (`cadnap_cloth::Stitch`).
     #[wasm_bindgen(constructor)]
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         vertices: &[f32],
         faces: &[u32],
         uv: &[f32],
+        shells: &[u32],
+        materials: &[f32],
         pins: &[u32],
-        material: &[f32],
         collider_vertices: &[f32],
         collider_faces: &[u32],
+        collider_reach: &[f32],
         stitch_vertices: &[u32],
         stitch_stiffness: &[f32],
     ) -> Result<Cloth, JsError> {
-        let [density, young, poisson, bend, shrink_x, shrink_y, contact_gap, contact_offset] =
-            material
-                .try_into()
-                .map_err(|_| JsError::new("material takes 8 numbers"))?;
-        let material = Material {
-            density,
-            young,
-            poisson,
-            bend,
-            shrink_x,
-            shrink_y,
-            contact_gap,
-            contact_offset,
-        };
+        let counts: Vec<[usize; 2]> = shells
+            .chunks_exact(2)
+            .map(|c| [c[0] as usize, c[1] as usize])
+            .collect();
+        let (vertex_count, face_count) =
+            counts.iter().fold((0, 0), |(v, f), c| (v + c[0], f + c[1]));
+        if shells.len() % 2 != 0
+            || materials.len() != 11 * counts.len()
+            || vertices.len() != 3 * vertex_count
+            || faces.len() != 3 * face_count
+            || !(uv.is_empty() || uv.len() == 2 * vertex_count)
+        {
+            return Err(JsError::new(
+                "each shell takes a vertex and a face count and eleven material numbers, which its vertices, faces and uv must fill",
+            ));
+        }
+        let [contact_gap, contact_offset] = collider_reach
+            .try_into()
+            .map_err(|_| JsError::new("collider_reach takes a gap and an offset"))?;
         if stitch_vertices.len() != 2 * stitch_stiffness.len() {
             return Err(JsError::new(
                 "each stitch takes two vertices and a stiffness",
             ));
         }
-        let stitches = stitch_vertices
-            .chunks_exact(2)
-            .zip(stitch_stiffness)
-            .map(|(v, &stiffness)| Stitch {
-                vertices: [v[0], v[1]],
-                stiffness,
+        let (mut v, mut f) = (0, 0);
+        let shells = counts
+            .iter()
+            .zip(materials.chunks_exact(11))
+            .map(|(&[nv, nf], m)| {
+                let shell = Shell {
+                    vertices: points(&vertices[3 * v..3 * (v + nv)]),
+                    faces: triangles(&faces[3 * f..3 * (f + nf)]),
+                    uv: (!uv.is_empty()).then(|| {
+                        uv[2 * v..2 * (v + nv)]
+                            .chunks_exact(2)
+                            .map(|p| [p[0], p[1]])
+                            .collect()
+                    }),
+                    material: Material {
+                        density: m[0],
+                        young: m[1],
+                        poisson: m[2],
+                        bend: m[3],
+                        bend_warp: m[4],
+                        bend_weft: m[5],
+                        shrink_x: m[6],
+                        shrink_y: m[7],
+                        pressure: m[8],
+                        contact_gap: m[9],
+                        contact_offset: m[10],
+                    },
+                };
+                (v, f) = (v + nv, f + nf);
+                shell
             })
             .collect();
-        let uv = (!uv.is_empty()).then(|| uv.chunks_exact(2).map(|p| [p[0], p[1]]).collect());
         let scene = Scene {
-            shells: vec![Shell {
-                vertices: points(vertices),
-                faces: triangles(faces),
-                uv,
-                material,
-            }],
+            shells,
             colliders: vec![Collider {
                 vertices: points(collider_vertices),
                 faces: triangles(collider_faces),
@@ -84,7 +111,14 @@ impl Cloth {
                     motion: None,
                 })
                 .collect(),
-            stitches,
+            stitches: stitch_vertices
+                .chunks_exact(2)
+                .zip(stitch_stiffness)
+                .map(|(v, &stiffness)| Stitch {
+                    vertices: [v[0], v[1]],
+                    stiffness,
+                })
+                .collect(),
             ..Scene::default()
         };
         Solver::new(&scene)
@@ -92,7 +126,7 @@ impl Cloth {
             .map_err(|e| JsError::new(&e.to_string()))
     }
 
-    /// The shell's vertices at `frame` (60 per second), stepping until it is reached.
+    /// Every shell's vertices at `frame` (60 per second), stepping until it is reached.
     pub fn frame(&mut self, frame: u32) -> Result<Vec<f32>, JsError> {
         self.0
             .run_to_frame(frame as usize)
