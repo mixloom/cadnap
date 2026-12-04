@@ -2815,14 +2815,17 @@ fn measure_side(src: &[Tri], other: &[Tri], other_bvh: &TriBvh, is_a: bool, side
             continue;
         }
         subdivide_tri_local(t, &cands, other, &mut scratch_a, &mut scratch_b, &mut cuts, &mut coplanar_cands);
+        // Classified against every candidate, not only `coplanar_cands` (those within PLANE_EPS):
+        // two solids meshed apart, a door's lining in its wall's hole, lie on each other only to
+        // within the 1e-5 classify_point_vs_mesh allows, and narrower they count as shared volume.
         if scratch_a.is_empty() {
-            // No cutting plane crosses `t`: it lies wholly on one side, as `process_csg_side` classifies it.
-            add(&t.v, classify_point_vs_mesh(t.centroid, t.normal, other, other_bvh, &coplanar_cands));
+            // No cutting plane crosses `t`: it lies wholly on one side.
+            add(&t.v, classify_point_vs_mesh(t.centroid, t.normal, other, other_bvh, &cands));
             continue;
         }
         for (poly, _) in &scratch_a {
             let c = poly.iter().fold(Vec3::ZERO, |s, &v| s + v) / (poly.len() as f64);
-            add(poly, classify_point_vs_mesh(c, t.normal, other, other_bvh, &coplanar_cands));
+            add(poly, classify_point_vs_mesh(c, t.normal, other, other_bvh, &cands));
         }
     }
 }
