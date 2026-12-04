@@ -2,8 +2,9 @@
 //!   cargo run --release -p cadnap-cloth --example sheet -- <scene dir> <frames> <out file>
 //! The scene dir holds raw little-endian arrays: V.f32 F.u32 pin.u32, and optionally BV.f32 +
 //! BF.u32 (a static mesh), pin_delta.f32 + pin_time.f32 (the pins move linearly by their delta
-//! between the two times), wall.f32 (a point and a normal) and sphere.f32 (a center and a radius). Writes every frame's vertices (f32, frame 0 first) to
-//! <out file> and prints the stepping time as JSON.
+//! between the two times), wall.f32 (a point and a normal), sphere.f32 (a center and a radius)
+//! and friction.f32 (one coefficient for the sheet and every collider; 0 when absent). Writes
+//! every frame's vertices (f32, frame 0 first) to <out file> and prints the stepping time as JSON.
 
 use cadnap_cloth::{Collider, Material, Motion, Pin, Scene, Shell, Solver, Sphere, Wall};
 use std::time::Instant;
@@ -30,6 +31,7 @@ fn main() {
     let time = read(dir, "pin_time.f32", f32::from_le_bytes);
     let xyz = |v: Vec<f32>| v.chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect();
     let tri = |v: Vec<u32>| v.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
+    let friction = read(dir, "friction.f32", f32::from_le_bytes).map_or(0.0, |f| f[0]);
     // The material ppf runs in oracle/run_ppf_scene.py.
     let material = Material {
         density: 1.0,
@@ -38,6 +40,7 @@ fn main() {
         bend: 4.3,
         contact_gap: 1e-3,
         contact_offset: 0.0,
+        friction,
     };
     let scene = Scene {
         shells: vec![Shell {
@@ -51,6 +54,7 @@ fn main() {
                 faces: tri(u32s("BF.u32")),
                 contact_gap: 1e-3,
                 contact_offset: 0.0,
+                friction,
             })
             .into_iter()
             .collect(),
@@ -71,6 +75,7 @@ fn main() {
                 point: [w[0], w[1], w[2]],
                 normal: [w[3], w[4], w[5]],
                 contact_gap: 1e-3,
+                friction,
             })
             .into_iter()
             .collect(),
@@ -79,6 +84,7 @@ fn main() {
                 center: [s[0], s[1], s[2]],
                 radius: s[3],
                 contact_gap: 1e-3,
+                friction,
             })
             .into_iter()
             .collect(),

@@ -1,7 +1,7 @@
 """Oracle comparison of cadnap-cloth against ppf-contact-solver on one scene.
 
     python scene_sheet.py sheet.npz                       # the scene both engines read
-    python run_ppf_scene.py sheet.npz out/ppf 60 0        # ppf (needs a ppf install), friction 0
+    python run_ppf_scene.py sheet.npz out/ppf 60          # ppf (needs a ppf install)
     python compare.py sheet.npz out/ppf/ppf_frames.npy out --pkg <wasm-bindgen --target nodejs dir>
                       [--ref out/ppf_cuda/ppf_frames.npy ...]
 
@@ -62,9 +62,10 @@ def crossings(P, E, Q, T, skip_shared):
     return hits
 
 
-def inside_box(P, BV):
-    lo, hi = BV.min(0), BV.max(0)
-    return int(np.sum(np.all((P > lo) & (P < hi), axis=1)))
+def inside_box(P, BV, BF):
+    a = BV[BF[:, 0]]
+    n = np.cross(BV[BF[:, 1]] - a, BV[BF[:, 2]] - a)  # outward
+    return int(np.sum(np.all(np.einsum("pfi,fi->pf", P[:, None] - a[None], n) < 0, axis=1)))
 
 
 def inside_sphere(P, F, s):
@@ -135,7 +136,7 @@ def main():
             worst = [max(worst[0], mx), max(worst[1], rms)]
             spread = [dist(R, ppf, f) for R in refs]
             sp = f"{max(s.max() for s in spread) * 1e3:.3f} / {max(np.sqrt((s ** 2).mean()) for s in spread) * 1e3:.4f}" if refs else "-"
-            inside = inside_box(X[f], d["BV"]) if "BV" in d else inside_sphere(X[f], F, d["sphere"])
+            inside = inside_box(X[f], d["BV"], d["BF"]) if "BV" in d else inside_sphere(X[f], F, d["sphere"])
             if "wall" in d:  # free vertices stay on the wall's side
                 free = np.setdiff1d(np.arange(n), d["pin"])
                 inside += int(np.sum((X[f][free] - d["wall"][:3]) @ d["wall"][3:] < 0))

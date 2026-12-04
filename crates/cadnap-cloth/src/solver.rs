@@ -12,6 +12,7 @@
 use crate::bend;
 use crate::build::{v3, Mesh, StaticMesh};
 use crate::contact::{self, Analytic, Eval, Trees};
+use crate::friction::Friction;
 use crate::math::{M3, V3};
 use crate::matrix::{BlockCsr, System};
 use crate::membrane;
@@ -52,6 +53,7 @@ pub struct Solver {
     params: Params,
     trees: Trees,
     sys: System,
+    friction: Friction,
     /// Positions now and one step ago.
     x: Vec<V3>,
     prev: Vec<V3>,
@@ -105,6 +107,7 @@ impl Solver {
             params,
             trees,
             sys,
+            friction: Friction::default(),
             last_newton: 0,
             last_pcg: 0,
         })
@@ -323,8 +326,18 @@ impl Solver {
                 x: &y,
                 reference: &reference,
             };
-            contact::assemble(&mut self.trees, &eval, &mut self.sys, &mut force)
-                .map_err(StepError::Contact)?;
+            // The step's first iteration records the friction every iteration applies.
+            self.friction.open(step == 1);
+            contact::assemble(
+                &mut self.trees,
+                &eval,
+                &mut self.friction,
+                &mut self.sys,
+                &mut force,
+            )
+            .map_err(StepError::Contact)?;
+            self.friction
+                .embed(&self.x, &y, p.friction_eps, &mut self.sys, &mut force);
             self.sys.finish();
             let increment: Vec<V3> = (0..n).map(|i| y[i] - target[i]).collect();
             self.sys.prescribe(&prescribed, &increment, &mut force);
@@ -371,6 +384,7 @@ impl Solver {
             }
         }
         self.last_newton = step + 1;
+        self.friction.commit(&self.x, &y, p.friction_eps);
         let t_prev = self.time;
         self.prev_dt = dt;
         self.time += f64::from(dt);

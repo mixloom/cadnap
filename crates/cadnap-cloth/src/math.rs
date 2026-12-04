@@ -154,6 +154,23 @@ impl M3 {
     pub fn max_abs(self) -> f32 {
         self.0.iter().flatten().fold(0.0f32, |m, c| m.max(c.abs()))
     }
+    /// The skew matrix of `a`: `M3::cross(a) * b == a.cross(b)`.
+    pub fn cross(a: V3) -> M3 {
+        M3([[0.0, -a[2], a[1]], [a[2], 0.0, -a[0]], [-a[1], a[0], 0.0]])
+    }
+    /// The inverse by cofactors, as Eigen inverts a 3x3.
+    pub fn inverse(self) -> M3 {
+        let m = self.0;
+        let cof = |i: usize, j: usize| {
+            let (i1, i2) = ((i + 1) % 3, (i + 2) % 3);
+            let (j1, j2) = ((j + 1) % 3, (j + 2) % 3);
+            m[i1][j1] * m[i2][j2] - m[i1][j2] * m[i2][j1]
+        };
+        let det = cof(0, 0) * m[0][0] + cof(1, 0) * m[1][0] + cof(2, 0) * m[2][0];
+        M3(std::array::from_fn(|i| {
+            std::array::from_fn(|j| cof(j, i) / det)
+        }))
+    }
 }
 impl Add for M3 {
     type Output = M3;

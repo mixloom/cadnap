@@ -12,9 +12,11 @@ const read = (name, Type) => {
   return new Type(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength));
 };
 const frames = Number(framesArg);
+let friction = 0.0;
+try { friction = read("friction.f32", Float32Array)[0]; } catch {}
 // The material ppf runs in run_ppf_scene.py.
 const cloth = new Cloth(read("V.f32", Float32Array), read("F.u32", Uint32Array), read("pin.u32", Uint32Array),
-  1.0, 5500.0, 0.35, 4.3, 1e-3, 0.0, read("BV.f32", Float32Array), read("BF.u32", Uint32Array));
+  1.0, 5500.0, 0.35, 4.3, 1e-3, 0.0, friction, read("BV.f32", Float32Array), read("BF.u32", Uint32Array));
 const all = [cloth.frame(0)];
 const start = performance.now();
 for (let f = 1; f <= frames; f++) all.push(cloth.frame(f));

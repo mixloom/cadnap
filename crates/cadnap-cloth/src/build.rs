@@ -33,11 +33,12 @@ impl Adjacency {
     }
 }
 
-/// Contact reach parameters of one element.
+/// Contact parameters of one element.
 #[derive(Clone, Copy, Default)]
 pub struct Reach {
     pub ghat: f32,
     pub offset: f32,
+    pub friction: f32,
 }
 
 /// The moving shells, concatenated.
@@ -65,6 +66,8 @@ pub struct Mesh {
     pub vert_reach: Vec<Reach>,
     /// The pin holding each vertex, if any.
     pub vert_pin: Vec<Option<u32>>,
+    /// The shell each vertex belongs to.
+    pub vert_object: Vec<u32>,
     pub vert_faces: Adjacency,
     pub vert_edges: Adjacency,
 }
@@ -173,7 +176,8 @@ fn rest_inverse(x: [V3; 3]) -> Result<M2, String> {
     Ok(d.inverse())
 }
 
-/// Area-weighted average of face reach over the listed faces.
+/// Area-weighted average of face reach over the listed faces; the friction is the first face's,
+/// as every face around a vertex or an edge belongs to one object.
 fn averaged(faces: &[u32], area: &[f32], reach: &[Reach]) -> Reach {
     let (mut g, mut o, mut w) = (0.0f32, 0.0f32, 0.0f32);
     for &f in faces {
@@ -186,6 +190,7 @@ fn averaged(faces: &[u32], area: &[f32], reach: &[Reach]) -> Reach {
         Reach {
             ghat: g / w,
             offset: o / w,
+            friction: reach[faces[0] as usize].friction,
         }
     } else {
         Reach::default()
@@ -219,8 +224,10 @@ impl Mesh {
             Vec::new(),
             Vec::new(),
         );
-        for shell in &scene.shells {
+        let mut vert_object = Vec::new();
+        for (object, shell) in scene.shells.iter().enumerate() {
             let base = rest.len() as u32;
+            vert_object.extend(std::iter::repeat_n(object as u32, shell.vertices.len()));
             let m = shell.material;
             if !(m.density > 0.0 && m.young > 0.0 && m.poisson > 0.0 && m.poisson < 0.5) {
                 return Err("a shell needs density > 0, young > 0 and 0 < poisson < 0.5".into());
@@ -243,6 +250,7 @@ impl Mesh {
                 face_reach.push(Reach {
                     ghat: m.contact_gap,
                     offset: m.contact_offset,
+                    friction: m.friction,
                 });
             }
         }
@@ -340,6 +348,7 @@ impl Mesh {
             vert_area,
             vert_reach,
             vert_pin,
+            vert_object,
             vert_faces: Adjacency::from_lists(vert_faces),
             vert_edges: Adjacency::from_lists(vert_edges),
         })
@@ -363,6 +372,7 @@ impl StaticMesh {
                 s.face_reach.push(Reach {
                     ghat: c.contact_gap,
                     offset: c.contact_offset,
+                    friction: c.friction,
                 });
             }
         }

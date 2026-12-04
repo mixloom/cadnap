@@ -8,11 +8,13 @@
 //!
 //! Contact forces at a Newton iterate, and the largest penetration-free fraction of a step:
 //! self contact between shell elements, shells against the static meshes, walls and spheres.
+//! Each contact also records its friction for the step (`friction.rs` applies it).
 
 use crate::accd;
 use crate::barrier;
 use crate::build::{Mesh, Reach, StaticMesh};
 use crate::distance;
+use crate::friction::{self, Friction, Key, Pair};
 use crate::lbvh::{leaf_margin, Aabb, Bvh};
 use crate::math::{M3, V3};
 use crate::matrix::{BlockCsr, System};
@@ -190,8 +192,10 @@ const OVERLAP: &str = "two elements start a step inside their contact offset";
 /// A shell element against a static mesh (ppf's `embed_collision`, push barrier).
 fn collision<const N: usize>(
     e: &Eval,
+    fr: &mut Friction,
     sys: &mut System,
     force: &mut [V3],
+    key: Key,
     index: [u32; N],
     weight: [f32; N],
     sep: V3,
@@ -205,15 +209,28 @@ fn collision<const N: usize>(
     let stiffness = barrier::contact_stiffness(&blocks, &weight, &mass, sep, reach.offset);
     let signed = (sep - (reach.offset + reach.ghat) * normal).dot(normal);
     let (g, h) = barrier::push(signed, normal, reach.ghat);
-    deposit(sys, force, index, weight, 1.0, stiffness * g, stiffness * h);
+    let (g, h) = (stiffness * g, stiffness * h);
+    fr.record(Pair::new(
+        key,
+        &index,
+        &weight,
+        normal,
+        -normal.dot(g),
+        reach.friction,
+        1.0,
+    ));
+    deposit(sys, force, index, weight, 1.0, g, h);
     Ok(())
 }
 
-/// Two shell elements (ppf's `embed_contact`, cubic barrier).
+/// Two shell elements (ppf's `embed_contact`, cubic barrier); `key` is `None` where the pair
+/// carries no friction.
 fn self_contact<const N: usize>(
     e: &Eval,
+    fr: &mut Friction,
     sys: &mut System,
     force: &mut [V3],
+    key: Option<Key>,
     index: [u32; N],
     weight: [f32; N],
     reach: Reach,
@@ -235,15 +252,21 @@ fn self_contact<const N: usize>(
     let (blocks, mass) = local(e, index);
     let stiffness = barrier::contact_stiffness(&blocks, &weight, &mass, ex, reach.offset);
     let (g, h) = barrier::cubic_edge(ex, reach.ghat, reach.offset);
-    deposit(
-        sys,
-        force,
-        index,
-        weight,
-        multiplicity as f32,
-        stiffness * g,
-        stiffness * h,
-    );
+    let (g, h) = (stiffness * g, stiffness * h);
+    if let Some(key) = key {
+        let normal = ex.normalized();
+        let pair = Pair::new(
+            key,
+            &index,
+            &weight,
+            normal,
+            -normal.dot(g),
+            reach.friction,
+            multiplicity as f32,
+        );
+        fr.record(pair);
+    }
+    deposit(sys, force, index, weight, multiplicity as f32, g, h);
     Ok(())
 }
 
@@ -251,6 +274,7 @@ fn pair(a: Reach, b: Reach) -> Reach {
     Reach {
         ghat: 0.5 * (a.ghat + b.ghat),
         offset: a.offset + b.offset,
+        friction: a.friction.min(b.friction),
     }
 }
 
@@ -259,16 +283,18 @@ fn within(v: V3, r: Reach) -> bool {
     v.sq() < reach * reach
 }
 
-/// Adds every contact force at `e.x` to the system and to `force` (energy gradients).
+/// Adds every contact force at `e.x` to the system and to `force` (energy gradients), and
+/// records each contact's friction in `fr`.
 pub fn assemble(
     trees: &mut Trees,
     e: &Eval,
+    fr: &mut Friction,
     sys: &mut System,
     force: &mut [V3],
 ) -> Result<(), String> {
     let (mesh, stat, x) = (e.mesh, e.stat, e.x);
-    analytic(e, sys, force);
-    sphere_features(e, sys, force);
+    analytic(e, fr, sys, force);
+    sphere_features(e, fr, sys, force);
     trees.refit(mesh, x, x, 1.0);
     let mut stack = std::mem::take(&mut trees.stack);
     let mut hits = Vec::new();
@@ -296,7 +322,8 @@ pub fn assemble(
             let sep = c[0] * (p - t[0]) + c[1] * (p - t[1]) + c[2] * (p - t[2]);
             let r = pair(mesh.vert_reach[v], stat.face_reach[f]);
             if within(sep, r) {
-                collision(e, sys, force, [v as u32], [1.0], sep, r)?;
+                let key = friction::key(friction::MESH_TO_COLLIDER, v as u32, 0);
+                collision(e, fr, sys, force, key, [v as u32], [1.0], sep, r)?;
             }
         }
     }
@@ -320,7 +347,9 @@ pub fn assemble(
             let sep = c[0] * (t[0] - y) + c[1] * (t[1] - y) + c[2] * (t[2] - y);
             let r = pair(mesh.face_reach[f], stat.vert_reach[s]);
             if within(sep, r) {
-                collision(e, sys, force, fc, c, sep, r)?;
+                let object = mesh.vert_object[fc[0] as usize];
+                let key = friction::key(friction::COLLIDER_TO_MESH, s as u32, object);
+                collision(e, fr, sys, force, key, fc, c, sep, r)?;
             }
         }
     }
@@ -344,7 +373,8 @@ pub fn assemble(
             let sep = (c[0] * p0c + c[1] * p1c) - (c[2] * q0c + c[3] * q1c);
             let r = pair(mesh.edge_reach[i], stat.edge_reach[o]);
             if within(sep, r) {
-                collision(e, sys, force, me, [c[0], c[1]], sep, r)?;
+                let key = friction::key(friction::EDGE_COLLIDER_EDGE, i as u32, 0);
+                collision(e, fr, sys, force, key, me, [c[0], c[1]], sep, r)?;
             }
         }
     }
@@ -365,10 +395,15 @@ pub fn assemble(
             let sep = c[0] * (p - t[0]) + c[1] * (p - t[1]) + c[2] * (p - t[2]);
             let r = pair(mesh.vert_reach[v], mesh.face_reach[f]);
             if within(sep, r) {
+                // A vertex slides across a surface's faces alike: the key names its object and side.
+                let kind = friction::surface_kind((t[1] - t[0]).cross(t[2] - t[0]), p - t[0]);
+                let key = friction::key(kind, v as u32, mesh.vert_object[fc[0] as usize]);
                 self_contact(
                     e,
+                    fr,
                     sys,
                     force,
+                    Some(key),
                     [v as u32, fc[0], fc[1], fc[2]],
                     [1.0, -c[0], -c[1], -c[2]],
                     r,
@@ -396,10 +431,12 @@ pub fn assemble(
             }
             let faces = mesh.edge_faces.of(k);
             let mut multiplicity = if faces.is_empty() { 1 } else { 0 };
+            let mut frictional = true;
             for &g in faces {
                 let gf = mesh.faces[g as usize];
                 if gf.contains(&(v as u32)) {
                     multiplicity += 1;
+                    frictional = false;
                     continue;
                 }
                 let gt = pts(x, gf);
@@ -408,10 +445,21 @@ pub fn assemble(
                 }
             }
             if multiplicity > 0 {
+                // The side comes from a face the edge bounds, so it agrees with that face's key.
+                let kind = match faces.first() {
+                    Some(&g) => {
+                        let gt = pts(x, mesh.faces[g as usize]);
+                        friction::surface_kind((gt[1] - gt[0]).cross(gt[2] - gt[0]), p - gt[0])
+                    }
+                    None => friction::POINT_SURFACE,
+                };
+                let key = friction::key(kind, v as u32, mesh.vert_object[ed[0] as usize]);
                 self_contact(
                     e,
+                    fr,
                     sys,
                     force,
+                    frictional.then_some(key),
                     [v as u32, ed[0], ed[1]],
                     [1.0, -c[0], -c[1]],
                     r,
@@ -438,10 +486,17 @@ pub fn assemble(
             let sep = (c[0] * p[0] + c[1] * p[1]) - (c[2] * q[0] + c[3] * q[1]);
             let r = pair(mesh.edge_reach[k], mesh.edge_reach[o]);
             if within(sep, r) {
+                let key = friction::key(
+                    friction::EDGE_EDGE,
+                    k as u32,
+                    mesh.vert_object[e1[0] as usize],
+                );
                 self_contact(
                     e,
+                    fr,
                     sys,
                     force,
+                    Some(key),
                     [e0[0], e0[1], e1[0], e1[1]],
                     [c[0], c[1], -c[2], -c[3]],
                     r,
@@ -463,6 +518,7 @@ pub fn assemble(
             }
             let edges = mesh.vert_edges.of(o);
             let mut multiplicity = 0;
+            let mut frictional = true;
             if edges.is_empty() {
                 multiplicity = 1;
             } else {
@@ -470,6 +526,7 @@ pub fn assemble(
                     let ge = mesh.edges[g as usize];
                     if ge.contains(&(v as u32)) {
                         multiplicity += 1;
+                        frictional = false;
                         continue;
                     }
                     let gt = pts(x, ge);
@@ -481,6 +538,7 @@ pub fn assemble(
                     let gf = mesh.faces[g as usize];
                     if gf.contains(&(v as u32)) {
                         multiplicity += 1;
+                        frictional = false;
                         continue;
                     }
                     let gt = pts(x, gf);
@@ -490,10 +548,13 @@ pub fn assemble(
                 }
             }
             if multiplicity > 0 {
+                let key = friction::key(friction::POINT_POINT, v as u32, o as u32);
                 self_contact(
                     e,
+                    fr,
                     sys,
                     force,
+                    frictional.then_some(key),
                     [v as u32, o as u32],
                     [1.0, -1.0],
                     r,
@@ -511,9 +572,8 @@ fn collect(tree: &Bvh, q: &Aabb, stack: &mut Vec<u32>, hits: &mut Vec<usize>) {
     tree.query(q, stack, |i| hits.push(i));
 }
 
-/// Walls push free vertices with mass (ppf's `vertex_constraint`, floors, no friction).
 /// Free vertices against the spheres, then the walls (ppf's `vertex_constraint`).
-fn analytic(e: &Eval, sys: &mut System, force: &mut [V3]) {
+fn analytic(e: &Eval, fr: &mut Friction, sys: &mut System, force: &mut [V3]) {
     for (i, &x) in e.x.iter().enumerate() {
         let mass = e.mesh.vert_mass[i];
         if pinned(e.mesh, i) || !(mass > 0.0) {
@@ -521,7 +581,8 @@ fn analytic(e: &Eval, sys: &mut System, force: &mut [V3]) {
         }
         let local = e.reference.get(i, i);
         let (mut f, mut h, mut any) = (V3::ZERO, M3::ZERO, false);
-        for s in &e.analytic.spheres {
+        let own = e.mesh.vert_reach[i].friction;
+        for (j, s) in e.analytic.spheres.iter().enumerate() {
             let center = V3(s.center);
             let o = x - center;
             let reach = s.radius + s.contact_gap;
@@ -534,12 +595,23 @@ fn analytic(e: &Eval, sys: &mut System, force: &mut [V3]) {
             if let Some((fs, hs)) =
                 barrier::analytic(local, normal, signed, gap, s.contact_gap, mass)
             {
+                let key = friction::key(friction::SPHERE, i as u32, j as u32);
+                let mu = s.friction.min(own);
+                fr.record(Pair::new(
+                    key,
+                    &[i as u32],
+                    &[1.0],
+                    normal,
+                    -normal.dot(fs),
+                    mu,
+                    1.0,
+                ));
                 f += fs;
                 h += hs;
                 any = true;
             }
         }
-        for w in &e.analytic.walls {
+        for (j, w) in e.analytic.walls.iter().enumerate() {
             let (up, ground) = (V3(w.normal), V3(w.point));
             let lifted = ground + w.contact_gap * up;
             let d = x - lifted;
@@ -549,6 +621,17 @@ fn analytic(e: &Eval, sys: &mut System, force: &mut [V3]) {
                 if let Some((fw, hw)) =
                     barrier::analytic(local, up, (-projected).dot(up), gap, w.contact_gap, mass)
                 {
+                    let key = friction::key(friction::FLOOR, i as u32, j as u32);
+                    let mu = w.friction.min(own);
+                    fr.record(Pair::new(
+                        key,
+                        &[i as u32],
+                        &[1.0],
+                        up,
+                        -up.dot(fw),
+                        mu,
+                        1.0,
+                    ));
                     f += fw;
                     h += hw;
                     any = true;
@@ -580,7 +663,7 @@ fn moves(mesh: &Mesh, index: &[u32]) -> bool {
 }
 
 /// Triangle and edge interiors against the spheres (ppf's `sphere_feature_constraint`).
-fn sphere_features(e: &Eval, sys: &mut System, force: &mut [V3]) {
+fn sphere_features(e: &Eval, fr: &mut Friction, sys: &mut System, force: &mut [V3]) {
     let mesh = e.mesh;
     if e.analytic.spheres.is_empty() {
         return;
@@ -592,7 +675,7 @@ fn sphere_features(e: &Eval, sys: &mut System, force: &mut [V3]) {
             continue;
         }
         let p: Vec<V3> = index.iter().map(|&v| e.x[v as usize]).collect();
-        for s in &e.analytic.spheres {
+        for (j, s) in e.analytic.spheres.iter().enumerate() {
             let center = V3(s.center);
             let fg = sphere::feature_gap(&p, center, s.radius);
             if fg.region != Region::Interior || !(fg.gap < s.contact_gap) {
@@ -626,12 +709,13 @@ fn sphere_features(e: &Eval, sys: &mut System, force: &mut [V3]) {
                 continue;
             }
             let normal = (1.0 / dist) * fg.delta;
-            let (mut local, mut mass, mut weight) = (M3::ZERO, 0.0f32, 0.0f32);
-            for (j, &v) in index.iter().enumerate() {
+            let (mut local, mut mass, mut mu, mut weight) = (M3::ZERO, 0.0f32, 0.0f32, 0.0f32);
+            for (a, &v) in index.iter().enumerate() {
                 if !pinned(mesh, v as usize) && mesh.vert_mass[v as usize] > 0.0 {
-                    local += fg.w[j] * e.reference.get(v as usize, v as usize);
-                    mass += fg.w[j] * mesh.vert_mass[v as usize];
-                    weight += fg.w[j];
+                    local += fg.w[a] * e.reference.get(v as usize, v as usize);
+                    mass += fg.w[a] * mesh.vert_mass[v as usize];
+                    mu += fg.w[a] * mesh.vert_reach[v as usize].friction;
+                    weight += fg.w[a];
                 }
             }
             if !(weight > 0.0) {
@@ -648,6 +732,17 @@ fn sphere_features(e: &Eval, sys: &mut System, force: &mut [V3]) {
             ) else {
                 continue;
             };
+            let key = friction::key(friction::SPHERE_FEATURE, k as u32, j as u32);
+            let mu = s.friction.min(mu * inverse);
+            fr.record(Pair::new(
+                key,
+                index,
+                &fg.w[..n],
+                normal,
+                -normal.dot(f),
+                mu,
+                multiplicity,
+            ));
             for (a, &va) in index.iter().enumerate() {
                 force[va as usize] += (multiplicity * fg.w[a]) * f;
                 for (b, &vb) in index.iter().enumerate() {

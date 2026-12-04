@@ -20,7 +20,7 @@ fn triangles(ids: &[u32]) -> Vec<[u32; 3]> {
 impl Cloth {
     /// A shell (`vertices` x, y, z; `faces` three indices each) with `pins` held in place, its
     /// material in ppf's units (`cadnap_cloth::Material`), and a static `collider` mesh; the
-    /// contact gap and offset apply to both.
+    /// contact gap, offset and friction coefficient apply to both.
     #[wasm_bindgen(constructor)]
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -33,22 +33,55 @@ impl Cloth {
         bend: f32,
         contact_gap: f32,
         contact_offset: f32,
+        friction: f32,
         collider_vertices: &[f32],
         collider_faces: &[u32],
     ) -> Result<Cloth, JsError> {
-        let material = Material { density, young, poisson, bend, contact_gap, contact_offset };
+        let material = Material {
+            density,
+            young,
+            poisson,
+            bend,
+            contact_gap,
+            contact_offset,
+            friction,
+        };
         let scene = Scene {
-            shells: vec![Shell { vertices: points(vertices), faces: triangles(faces), material }],
-            colliders: vec![Collider { vertices: points(collider_vertices), faces: triangles(collider_faces), contact_gap, contact_offset }],
-            pins: pins.iter().map(|&vertex| Pin { vertex, motion: None }).collect(),
+            shells: vec![Shell {
+                vertices: points(vertices),
+                faces: triangles(faces),
+                material,
+            }],
+            colliders: vec![Collider {
+                vertices: points(collider_vertices),
+                faces: triangles(collider_faces),
+                contact_gap,
+                contact_offset,
+                friction,
+            }],
+            pins: pins
+                .iter()
+                .map(|&vertex| Pin {
+                    vertex,
+                    motion: None,
+                })
+                .collect(),
             ..Scene::default()
         };
-        Solver::new(&scene).map(Cloth).map_err(|e| JsError::new(&e.to_string()))
+        Solver::new(&scene)
+            .map(Cloth)
+            .map_err(|e| JsError::new(&e.to_string()))
     }
 
     /// The shell's vertices at `frame` (60 per second), stepping until it is reached.
     pub fn frame(&mut self, frame: u32) -> Result<Vec<f32>, JsError> {
-        self.0.run_to_frame(frame as usize).map_err(|e| JsError::new(&e.to_string()))?;
-        Ok(self.0.frames()[frame as usize].iter().flatten().copied().collect())
+        self.0
+            .run_to_frame(frame as usize)
+            .map_err(|e| JsError::new(&e.to_string()))?;
+        Ok(self.0.frames()[frame as usize]
+            .iter()
+            .flatten()
+            .copied()
+            .collect())
     }
 }

@@ -1,8 +1,8 @@
 //! cadnap's cloth core: a deterministic, single-precision port of the shell part of
 //! ppf-contact-solver (ZOZO Research, Apache-2.0): implicit Newton steps solved by
-//! block-Jacobi PCG, Baraff-Witkin membrane and dihedral bending, cubic-barrier contact
-//! (self, between shells, against static meshes, walls and spheres) kept penetration-free by a CCD line
-//! search over linear BVHs, with fixed and scripted pins.
+//! block-Jacobi PCG, Baraff-Witkin membrane and dihedral bending, cubic-barrier contact with
+//! lagged Coulomb friction (self, between shells, against static meshes, walls and spheres) kept
+//! penetration-free by a CCD line search over linear BVHs, with fixed and scripted pins.
 //!
 //! One thread, one summation order: the same scene gives the same bytes on every run.
 
@@ -12,6 +12,7 @@ mod bend;
 mod build;
 mod contact;
 mod distance;
+mod friction;
 mod lbvh;
 mod math;
 mod matrix;
@@ -35,6 +36,8 @@ pub struct Material {
     pub contact_gap: f32,
     /// Extra thickness kept on top of the gap, m.
     pub contact_offset: f32,
+    /// Coulomb friction coefficient; two sides in contact take the smaller one.
+    pub friction: f32,
 }
 
 /// A triangle mesh that moves.
@@ -52,6 +55,7 @@ pub struct Collider {
     pub faces: Vec<[u32; 3]>,
     pub contact_gap: f32,
     pub contact_offset: f32,
+    pub friction: f32,
 }
 
 /// A static infinite plane; shells stay on the side `normal` points to.
@@ -60,6 +64,7 @@ pub struct Wall {
     pub point: [f32; 3],
     pub normal: [f32; 3],
     pub contact_gap: f32,
+    pub friction: f32,
 }
 
 /// A static solid sphere; shells stay outside it.
@@ -68,6 +73,7 @@ pub struct Sphere {
     pub center: [f32; 3],
     pub radius: f32,
     pub contact_gap: f32,
+    pub friction: f32,
 }
 
 /// Holds a vertex (indexed across all shells, in order) where it starts, or moves it by `delta`
@@ -101,6 +107,9 @@ pub struct Params {
     pub target_toi: f32,
     pub min_newton_steps: u32,
     pub max_newton_steps: u32,
+    /// Below this slip friction is a spring, not a capped force; also the stick range a contact
+    /// keeps between steps, m.
+    pub friction_eps: f32,
 }
 
 impl Default for Params {
@@ -119,6 +128,7 @@ impl Default for Params {
             target_toi: 0.25,
             min_newton_steps: 0,
             max_newton_steps: 2048,
+            friction_eps: 1e-5,
         }
     }
 }
