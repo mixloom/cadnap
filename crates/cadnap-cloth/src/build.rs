@@ -350,7 +350,7 @@ impl Mesh {
             hinge_length.push((rest[h[0] as usize] - rest[h[1] as usize]).norm());
             let (mut bend, mut warp, mut weft, mut a, mut all_fixed) =
                 (0.0f32, 0.0f32, 0.0f32, 0.0f32, true);
-            // sin짼 of the hinge edge's angle from UV x, area-weighted over both faces.
+            // sin² of the hinge edge's angle from UV x, area-weighted over both faces.
             let (mut sin2, mut weight) = (0.0f32, 0.0f32);
             for &f in hf {
                 let (fa, f) = (face_area[f as usize], f as usize);
