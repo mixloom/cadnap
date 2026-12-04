@@ -11,12 +11,12 @@
 
 use crate::bend;
 use crate::build::{v3, Mesh, StaticMesh};
-use crate::contact::{self, Eval, Trees};
+use crate::contact::{self, Analytic, Eval, Trees};
 use crate::math::{M3, V3};
 use crate::matrix::{BlockCsr, System};
 use crate::membrane;
 use crate::pcg;
-use crate::{Params, Pin, Scene, Wall};
+use crate::{Params, Pin, Scene};
 
 /// Why a step could not be taken.
 #[derive(Debug, Clone, PartialEq)]
@@ -47,7 +47,7 @@ impl std::error::Error for StepError {}
 pub struct Solver {
     mesh: Mesh,
     stat: StaticMesh,
-    walls: Vec<Wall>,
+    analytic: Analytic,
     pins: Vec<Pin>,
     params: Params,
     trees: Trees,
@@ -97,7 +97,10 @@ impl Solver {
             frame: 0,
             mesh,
             stat,
-            walls: scene.walls.clone(),
+            analytic: Analytic {
+                walls: scene.walls.clone(),
+                spheres: scene.spheres.clone(),
+            },
             pins: scene.pins.clone(),
             params,
             trees,
@@ -315,7 +318,7 @@ impl Solver {
             let eval = Eval {
                 mesh: &self.mesh,
                 stat: &self.stat,
-                walls: &self.walls,
+                analytic: &self.analytic,
                 x0: &self.x,
                 x: &y,
                 reference: &reference,
@@ -341,7 +344,7 @@ impl Solver {
                 &mut self.trees,
                 &self.mesh,
                 &self.stat,
-                &self.walls,
+                &self.analytic,
                 &pre,
                 &y,
                 p.line_search_max_t,

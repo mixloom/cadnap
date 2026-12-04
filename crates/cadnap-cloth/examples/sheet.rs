@@ -1,11 +1,11 @@
 //! Runs the oracle scene natively (see oracle/compare.py): a pinned sheet onto a static mesh.
 //!   cargo run --release -p cadnap-cloth --example sheet -- <scene dir> <frames> <out file>
-//! The scene dir holds raw little-endian arrays: V.f32 F.u32 pin.u32 BV.f32 BF.u32, and optionally
-//! pin_delta.f32 + pin_time.f32 (the pins move linearly by their delta between the two times) and
-//! wall.f32 (a point and a normal). Writes every frame's vertices (f32, frame 0 first) to
+//! The scene dir holds raw little-endian arrays: V.f32 F.u32 pin.u32, and optionally BV.f32 +
+//! BF.u32 (a static mesh), pin_delta.f32 + pin_time.f32 (the pins move linearly by their delta
+//! between the two times), wall.f32 (a point and a normal) and sphere.f32 (a center and a radius). Writes every frame's vertices (f32, frame 0 first) to
 //! <out file> and prints the stepping time as JSON.
 
-use cadnap_cloth::{Collider, Material, Motion, Pin, Scene, Shell, Solver, Wall};
+use cadnap_cloth::{Collider, Material, Motion, Pin, Scene, Shell, Solver, Sphere, Wall};
 use std::time::Instant;
 
 fn read<T>(dir: &str, name: &str, from: fn([u8; 4]) -> T) -> Option<Vec<T>> {
@@ -45,12 +45,15 @@ fn main() {
             faces: tri(u32s("F.u32")),
             material,
         }],
-        colliders: vec![Collider {
-            vertices: xyz(f32s("BV.f32")),
-            faces: tri(u32s("BF.u32")),
-            contact_gap: 1e-3,
-            contact_offset: 0.0,
-        }],
+        colliders: read(dir, "BV.f32", f32::from_le_bytes)
+            .map(|v| Collider {
+                vertices: xyz(v),
+                faces: tri(u32s("BF.u32")),
+                contact_gap: 1e-3,
+                contact_offset: 0.0,
+            })
+            .into_iter()
+            .collect(),
         pins: u32s("pin.u32")
             .into_iter()
             .enumerate()
@@ -67,6 +70,14 @@ fn main() {
             .map(|w| Wall {
                 point: [w[0], w[1], w[2]],
                 normal: [w[3], w[4], w[5]],
+                contact_gap: 1e-3,
+            })
+            .into_iter()
+            .collect(),
+        spheres: read(dir, "sphere.f32", f32::from_le_bytes)
+            .map(|s| Sphere {
+                center: [s[0], s[1], s[2]],
+                radius: s[3],
                 contact_gap: 1e-3,
             })
             .into_iter()

@@ -6,8 +6,9 @@
                       [--ref out/ppf_cuda/ppf_frames.npy ...]
 
 Runs the port natively twice (the bytes must match) and in wasm through run_wasm.mjs, then per
-frame: the largest and RMS vertex distance to ppf, and that no sheet vertex is inside the box and
-no edge crosses a triangle (sheet against box, sheet against itself). Each --ref is another ppf
+frame: the largest and RMS vertex distance to ppf, and that no sheet vertex is inside the box (or
+no vertex, edge midpoint or triangle centroid inside the sphere) and no edge crosses a triangle
+(sheet against box, sheet against itself). Each --ref is another ppf
 run of the same scene (another backend or vertex order); its distance to the first is ppf's own
 spread, printed beside the port's, and sets the tolerance (below). Run from the cadnap checkout;
 all paths are arguments.
@@ -66,6 +67,12 @@ def inside_box(P, BV):
     return int(np.sum(np.all((P > lo) & (P < hi), axis=1)))
 
 
+def inside_sphere(P, F, s):
+    E = edges_of(F)
+    points = np.concatenate([P, P[E].mean(1), P[F].mean(1)])
+    return int(np.sum(np.linalg.norm(points - s[:3], axis=1) < s[3]))
+
+
 def run_native(scene_dir, frames, out):
     cmd = ["cargo", "run", "--quiet", "--release", "-p", "cadnap-cloth", "--example", "sheet", "--", scene_dir, str(frames), out]
     return json.loads(subprocess.run(cmd, check=True, capture_output=True, text=True).stdout)
@@ -98,8 +105,8 @@ def main():
     run_native(scene_dir, frames, second)
     report["native_runs_identical"] = open(first, "rb").read() == open(second, "rb").read()
     runs["native"] = load(first)
-    if a.pkg and ("wall" in d or "pin_delta" in d):
-        print("wasm skipped: the wasm binding takes fixed pins and no wall")
+    if a.pkg and ("wall" in d or "pin_delta" in d or "sphere" in d):
+        print("wasm skipped: the wasm binding takes fixed pins and one static mesh")
     elif a.pkg:
         out = os.path.join(a.work, "wasm.f32")
         r = subprocess.run(["node", os.path.join(HERE, "run_wasm.mjs"), a.pkg, scene_dir, str(frames), out], check=True, capture_output=True, text=True)
@@ -107,7 +114,7 @@ def main():
         report["wasm_equals_native"] = open(out, "rb").read() == open(first, "rb").read()
         runs["wasm"] = load(out)
 
-    F, BV, BF = d["F"], d["BV"], d["BF"]
+    F = d["F"]
     E = edges_of(F)
     dist = lambda A, B, f: np.linalg.norm(A[f] - B[f], axis=1)
     refs = [np.load(p) for p in a.ref]
@@ -128,11 +135,14 @@ def main():
             worst = [max(worst[0], mx), max(worst[1], rms)]
             spread = [dist(R, ppf, f) for R in refs]
             sp = f"{max(s.max() for s in spread) * 1e3:.3f} / {max(np.sqrt((s ** 2).mean()) for s in spread) * 1e3:.4f}" if refs else "-"
-            inside = inside_box(X[f], BV)
+            inside = inside_box(X[f], d["BV"]) if "BV" in d else inside_sphere(X[f], F, d["sphere"])
             if "wall" in d:  # free vertices stay on the wall's side
                 free = np.setdiff1d(np.arange(n), d["pin"])
                 inside += int(np.sum((X[f][free] - d["wall"][:3]) @ d["wall"][3:] < 0))
-            box_hits = crossings(X[f], E, BV, BF, False) + crossings(BV, edges_of(BF), X[f], F, False)
+            box_hits = 0
+            if "BV" in d:
+                BV, BF = d["BV"], d["BF"]
+                box_hits = crossings(X[f], E, BV, BF, False) + crossings(BV, edges_of(BF), X[f], F, False)
             self_hits = crossings(X[f], E, X[f], F, True)
             ok &= inside == 0 and box_hits == 0 and self_hits == 0
             if name == "native" and (f % 5 == 0 or f == 1):

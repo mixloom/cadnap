@@ -2,12 +2,12 @@
 //! crates/ppf-cts-solver/src/kernels/contact/contact_narrow.kernel.cpp,
 //! crates/ppf-cts-solver/src/kernels/contact/collision_narrow.kernel.cpp,
 //! crates/ppf-cts-solver/src/kernels/contact/ccd_sweep.kernel.cpp,
-//! crates/ppf-cts-solver/src/kernels/contact/vertex_constraint.kernel.cpp (walls),
+//! crates/ppf-cts-solver/src/kernels/contact/vertex_constraint.kernel.cpp (walls and spheres),
 //! crates/ppf-cts-solver/src/kernels/contact/pair_filter.kernel.cpp and
 //! crates/ppf-cts-solver/src/driver/contact.rs.
 //!
 //! Contact forces at a Newton iterate, and the largest penetration-free fraction of a step:
-//! self contact between shell elements, shells against the static meshes, shells against walls.
+//! self contact between shell elements, shells against the static meshes, walls and spheres.
 
 use crate::accd;
 use crate::barrier;
@@ -16,7 +16,14 @@ use crate::distance;
 use crate::lbvh::{leaf_margin, Aabb, Bvh};
 use crate::math::{M3, V3};
 use crate::matrix::{BlockCsr, System};
-use crate::Wall;
+use crate::sphere::{self, Region};
+use crate::{Sphere, Wall};
+
+/// The colliders that are formulas, not meshes.
+pub struct Analytic {
+    pub walls: Vec<Wall>,
+    pub spheres: Vec<Sphere>,
+}
 
 /// The broad phase: one tree per element kind of the shells, and of the static meshes.
 pub struct Trees {
@@ -33,7 +40,7 @@ pub struct Trees {
 pub struct Eval<'a> {
     pub mesh: &'a Mesh,
     pub stat: &'a StaticMesh,
-    pub walls: &'a [Wall],
+    pub analytic: &'a Analytic,
     pub x0: &'a [V3],
     pub x: &'a [V3],
     /// The elastic Hessian alone, read for the contact stiffness.
@@ -260,7 +267,8 @@ pub fn assemble(
     force: &mut [V3],
 ) -> Result<(), String> {
     let (mesh, stat, x) = (e.mesh, e.stat, e.x);
-    walls(e, sys, force);
+    analytic(e, sys, force);
+    sphere_features(e, sys, force);
     trees.refit(mesh, x, x, 1.0);
     let mut stack = std::mem::take(&mut trees.stack);
     let mut hits = Vec::new();
@@ -504,25 +512,150 @@ fn collect(tree: &Bvh, q: &Aabb, stack: &mut Vec<u32>, hits: &mut Vec<usize>) {
 }
 
 /// Walls push free vertices with mass (ppf's `vertex_constraint`, floors, no friction).
-fn walls(e: &Eval, sys: &mut System, force: &mut [V3]) {
+/// Free vertices against the spheres, then the walls (ppf's `vertex_constraint`).
+fn analytic(e: &Eval, sys: &mut System, force: &mut [V3]) {
     for (i, &x) in e.x.iter().enumerate() {
         let mass = e.mesh.vert_mass[i];
         if pinned(e.mesh, i) || !(mass > 0.0) {
             continue;
         }
         let local = e.reference.get(i, i);
-        for w in e.walls {
+        let (mut f, mut h, mut any) = (V3::ZERO, M3::ZERO, false);
+        for s in &e.analytic.spheres {
+            let center = V3(s.center);
+            let o = x - center;
+            let reach = s.radius + s.contact_gap;
+            if !(o.sq() < reach * reach) {
+                continue;
+            }
+            let normal = o.normalized();
+            let signed = (o - reach * normal).dot(normal);
+            let gap = o.norm() - s.radius;
+            if let Some((fs, hs)) =
+                barrier::analytic(local, normal, signed, gap, s.contact_gap, mass)
+            {
+                f += fs;
+                h += hs;
+                any = true;
+            }
+        }
+        for w in &e.analytic.walls {
             let (up, ground) = (V3(w.normal), V3(w.point));
             let lifted = ground + w.contact_gap * up;
             let d = x - lifted;
             if d.dot(up) < 0.0 {
                 let projected = -d.dot(up) * up;
                 let gap = (x - ground).dot(up);
-                if let Some((f, h)) =
+                if let Some((fw, hw)) =
                     barrier::analytic(local, up, (-projected).dot(up), gap, w.contact_gap, mass)
                 {
-                    force[i] += f;
-                    sys.diag[i] += h;
+                    f += fw;
+                    h += hw;
+                    any = true;
+                }
+            }
+        }
+        if any {
+            force[i] += f;
+            sys.diag[i] += h;
+        }
+    }
+}
+
+/// The vertices of feature `k`: the faces, then the edges.
+fn feature(mesh: &Mesh, k: usize) -> ([u32; 3], usize) {
+    match mesh.faces.get(k) {
+        Some(&f) => (f, 3),
+        None => {
+            let e = mesh.edges[k - mesh.faces.len()];
+            ([e[0], e[1], e[0]], 2)
+        }
+    }
+}
+
+fn moves(mesh: &Mesh, index: &[u32]) -> bool {
+    index
+        .iter()
+        .any(|&v| !pinned(mesh, v as usize) && mesh.vert_mass[v as usize] > 0.0)
+}
+
+/// Triangle and edge interiors against the spheres (ppf's `sphere_feature_constraint`).
+fn sphere_features(e: &Eval, sys: &mut System, force: &mut [V3]) {
+    let mesh = e.mesh;
+    if e.analytic.spheres.is_empty() {
+        return;
+    }
+    for k in 0..mesh.faces.len() + mesh.edges.len() {
+        let (index, n) = feature(mesh, k);
+        let index = &index[..n];
+        if !moves(mesh, index) {
+            continue;
+        }
+        let p: Vec<V3> = index.iter().map(|&v| e.x[v as usize]).collect();
+        for s in &e.analytic.spheres {
+            let center = V3(s.center);
+            let fg = sphere::feature_gap(&p, center, s.radius);
+            if fg.region != Region::Interior || !(fg.gap < s.contact_gap) {
+                continue;
+            }
+            let dist = fg.delta.norm();
+            if !(fg.gap > 0.0) || !(dist > 0.0) {
+                continue;
+            }
+            let mut multiplicity = 1.0f32;
+            if k >= mesh.faces.len() {
+                let faces = mesh.edge_faces.of(k - mesh.faces.len());
+                if !faces.is_empty() {
+                    let outside = faces
+                        .iter()
+                        .filter(|&&g| {
+                            let t = pts(e.x, mesh.faces[g as usize]);
+                            let mut w = [0.0f32; 3];
+                            sphere::triangle_weights(
+                                t[1] - t[0],
+                                t[2] - t[0],
+                                center - t[0],
+                                &mut w,
+                            ) != Region::Interior
+                        })
+                        .count();
+                    multiplicity = outside as f32;
+                }
+            }
+            if !(multiplicity > 0.0) {
+                continue;
+            }
+            let normal = (1.0 / dist) * fg.delta;
+            let (mut local, mut mass, mut weight) = (M3::ZERO, 0.0f32, 0.0f32);
+            for (j, &v) in index.iter().enumerate() {
+                if !pinned(mesh, v as usize) && mesh.vert_mass[v as usize] > 0.0 {
+                    local += fg.w[j] * e.reference.get(v as usize, v as usize);
+                    mass += fg.w[j] * mesh.vert_mass[v as usize];
+                    weight += fg.w[j];
+                }
+            }
+            if !(weight > 0.0) {
+                continue;
+            }
+            let inverse = 1.0 / weight;
+            let Some((f, h)) = barrier::analytic(
+                inverse * local,
+                normal,
+                fg.gap - s.contact_gap,
+                fg.gap,
+                s.contact_gap,
+                mass * inverse,
+            ) else {
+                continue;
+            };
+            for (a, &va) in index.iter().enumerate() {
+                force[va as usize] += (multiplicity * fg.w[a]) * f;
+                for (b, &vb) in index.iter().enumerate() {
+                    sys.add_fixed(
+                        va as usize,
+                        vb as usize,
+                        (multiplicity * fg.w[a] * fg.w[b]) * h,
+                    );
                 }
             }
         }
@@ -535,7 +668,7 @@ pub fn line_search(
     trees: &mut Trees,
     mesh: &Mesh,
     stat: &StaticMesh,
-    walls: &[Wall],
+    analytic: &Analytic,
     a: &[V3],
     b: &[V3],
     max_t: f32,
@@ -743,28 +876,87 @@ pub fn line_search(
     if overlap {
         return Err(OVERLAP.into());
     }
-    smallest = smallest.min(wall_sweep(mesh, walls, a, b, max_t, eps));
+    smallest = smallest.min(analytic_sweep(mesh, analytic, a, b, max_t, eps));
     Ok((smallest / max_t).min(1.0))
 }
 
-/// ppf's analytic floor sweep for free vertices with mass.
-fn wall_sweep(mesh: &Mesh, walls: &[Wall], a: &[V3], b: &[V3], max_t: f32, eps: f32) -> f32 {
+/// ppf's sweeps of free vertices against the spheres and walls, and of triangles and edges
+/// against the spheres.
+fn analytic_sweep(
+    mesh: &Mesh,
+    analytic: &Analytic,
+    a: &[V3],
+    b: &[V3],
+    max_t: f32,
+    eps: f32,
+) -> f32 {
     let mut toi = max_t;
+    let mut fold = |t: f32| {
+        if t < toi || t.is_nan() {
+            toi = t;
+        }
+    };
     for i in 0..a.len() {
         if pinned(mesh, i) || !(mesh.vert_mass[i] > 0.0) {
             continue;
         }
         let p1 = max_t * (b[i] - a[i]) + a[i];
-        for w in walls {
+        for s in &analytic.spheres {
+            let center = V3(s.center);
+            let (r0, r1) = ((a[i] - center).norm(), (p1 - center).norm());
+            let (c0, c1) = (r0 - s.radius, r1 - s.radius);
+            let park = accd::park_gap_analytic(c0, s.contact_gap, eps);
+            let crossed = if c0 > 0.0 {
+                c1 < park
+            } else if c0 == 0.0 {
+                c1 < 0.0
+            } else {
+                c0 * c1 <= 0.0
+            };
+            if crossed {
+                fold(max_t * accd::park_crossing_analytic(c0, c1, park));
+            }
+            let gap0 = sphere::gap(a[i], center, s.radius);
+            if c0 > 0.0 && gap0 > 0.0 {
+                let level = accd::park_gap_analytic(gap0, s.contact_gap, eps);
+                let t = sphere::level_crossing(a[i] - center, p1 - a[i], s.radius, gap0, level);
+                if t <= 1.0 || t.is_nan() {
+                    fold(max_t * t);
+                }
+            }
+        }
+        for w in &analytic.walls {
             let (up, ground) = (V3(w.normal), V3(w.point));
             let h0 = up.dot(a[i] - ground);
             let h1 = up.dot(p1 - ground);
             let park = accd::park_gap_analytic(h0, w.contact_gap, eps);
             if h1 < park {
-                let t = max_t * accd::park_crossing_analytic(h0, h1, park);
-                if t < toi || t.is_nan() {
-                    toi = t;
+                fold(max_t * accd::park_crossing_analytic(h0, h1, park));
+            }
+        }
+    }
+    if !analytic.spheres.is_empty() {
+        for k in 0..mesh.faces.len() + mesh.edges.len() {
+            let (index, n) = feature(mesh, k);
+            let index = &index[..n];
+            if !moves(mesh, index) {
+                continue;
+            }
+            let q0: Vec<V3> = index.iter().map(|&v| a[v as usize]).collect();
+            let q1: Vec<V3> = index
+                .iter()
+                .map(|&v| max_t * (b[v as usize] - a[v as usize]) + a[v as usize])
+                .collect();
+            let mut t = 2.0f32;
+            for s in &analytic.spheres {
+                let c =
+                    sphere::feature_crossing(&q0, &q1, V3(s.center), s.radius, s.contact_gap, eps);
+                if c < t || c.is_nan() {
+                    t = c;
                 }
+            }
+            if t <= 1.0 || t.is_nan() {
+                fold(max_t * t);
             }
         }
     }

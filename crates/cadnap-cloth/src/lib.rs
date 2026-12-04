@@ -1,7 +1,7 @@
 //! cadnap's cloth core: a deterministic, single-precision port of the shell part of
 //! ppf-contact-solver (ZOZO Research, Apache-2.0): implicit Newton steps solved by
 //! block-Jacobi PCG, Baraff-Witkin membrane and dihedral bending, cubic-barrier contact
-//! (self, between shells, against static meshes and walls) kept penetration-free by a CCD line
+//! (self, between shells, against static meshes, walls and spheres) kept penetration-free by a CCD line
 //! search over linear BVHs, with fixed and scripted pins.
 //!
 //! One thread, one summation order: the same scene gives the same bytes on every run.
@@ -18,6 +18,7 @@ mod matrix;
 mod membrane;
 mod pcg;
 mod solver;
+mod sphere;
 
 pub use solver::{Solver, StepError};
 
@@ -58,6 +59,14 @@ pub struct Collider {
 pub struct Wall {
     pub point: [f32; 3],
     pub normal: [f32; 3],
+    pub contact_gap: f32,
+}
+
+/// A static solid sphere; shells stay outside it.
+#[derive(Clone, Copy, Debug)]
+pub struct Sphere {
+    pub center: [f32; 3],
+    pub radius: f32,
     pub contact_gap: f32,
 }
 
@@ -119,6 +128,7 @@ pub struct Scene {
     pub shells: Vec<Shell>,
     pub colliders: Vec<Collider>,
     pub walls: Vec<Wall>,
+    pub spheres: Vec<Sphere>,
     pub pins: Vec<Pin>,
     pub params: Params,
 }
