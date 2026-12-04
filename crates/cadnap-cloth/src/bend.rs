@@ -114,7 +114,8 @@ fn div_v(v: V3, d: f32) -> V3 {
 
 /// Force (energy gradient, one column per vertex) and Hessian of the unit-stiffness hinge energy
 /// at `x` = the hinge's vertices in ppf's (2, 1, 0, 3) order. None when the hinge is degenerate.
-pub fn force_hessian(x: [V3; 4], rest_angle: f32) -> Option<([V3; 4], M12)> {
+/// `moved`: whether any of the four vertices has left its rest position (see the flat case).
+pub fn force_hessian(x: [V3; 4], rest_angle: f32, moved: bool) -> Option<([V3; 4], M12)> {
     let [x0, x1, x2, x3] = x;
     let ang = angle(x0, x1, x2, x3);
     let grad = angle_gradient(x0, x1, x2, x3)?;
@@ -135,10 +136,18 @@ pub fn force_hessian(x: [V3; 4], rest_angle: f32) -> Option<([V3; 4], M12)> {
     let z1n = z1.norm();
     let bc = z0.cross(z1);
     let bcn = bc.norm();
-    if z0n <= 1.0e-9 || z1n <= 1.0e-9 || bcn <= 1.0e-9 * z0n * z1n {
+    if z0n <= 1.0e-9 || z1n <= 1.0e-9 {
         return Some((force, hessian));
     }
-    let binormal = div_v(bc, bcn);
+    // A flat hinge has no binormal of its own: ppf takes it from rounding noise in z0 x z1. That
+    // is exactly zero on the input mesh, so no Hessian, and out of plane once the sheet has moved,
+    // which puts the binormal along the edge. Without FMA the port's noise is often exactly zero
+    // where ppf's is not, so a moved flat hinge takes that limit explicitly.
+    let flat = bcn <= 1.0e-9 * z0n * z1n;
+    if flat && !moved {
+        return Some((force, hessian));
+    }
+    let binormal = if flat { tangent } else { div_v(bc, bcn) };
     let geometry_sign = if binormal.dot(tangent) >= 0.0 {
         1.0
     } else {
@@ -188,7 +197,7 @@ pub fn force_hessian(x: [V3; 4], rest_angle: f32) -> Option<([V3; 4], M12)> {
     let sine = bcn / (z0n * z1n);
     let beta = (z1n / z0n - z0n / z1n) * cosine;
     let alpha = 0.5 * (-beta + (beta * beta + 4.0).sqrt());
-    let isa = sad / sine;
+    let isa = if flat { 0.0 } else { sad / sine };
     accumulate_mode(
         isa * (cosine / (z1n * z1n) - alpha / (z0n * z1n)),
         alpha * binormal,
@@ -405,7 +414,7 @@ mod tests {
             let d = f64::from(angle(x[0], x[1], x[2], x[3]) - rest);
             0.5 * d * d
         };
-        let (force, _) = force_hessian(x, rest).unwrap();
+        let (force, _) = force_hessian(x, rest, true).unwrap();
         let h = 1e-3;
         for v in 0..4 {
             for d in 0..3 {
@@ -418,6 +427,29 @@ mod tests {
                     "vertex {v} axis {d}: {fd} vs {}",
                     force[v][d]
                 );
+            }
+        }
+    }
+
+    // A moved flat hinge must get the Hessian a barely bent one has, not none.
+    #[test]
+    fn a_flat_hinge_takes_the_bent_limit() {
+        let hinge = |lift: f32| {
+            [
+                V3::new(0.5, lift, 1.0),
+                V3::new(0.0, 0.0, 0.0),
+                V3::new(1.0, 0.0, 0.0),
+                V3::new(0.4, 0.0, -1.0),
+            ]
+        };
+        let (_, flat) = force_hessian(hinge(0.0), 0.0, true).unwrap();
+        let (_, bent) = force_hessian(hinge(1e-4), 0.0, true).unwrap();
+        let (_, rest) = force_hessian(hinge(0.0), 0.0, false).unwrap();
+        let size = bent.iter().flatten().fold(0.0f32, |m, v| m.max(v.abs()));
+        for r in 0..12 {
+            for c in 0..12 {
+                assert!((flat[r][c] - bent[r][c]).abs() < 1e-3 * size, "{r},{c}");
+                assert_eq!(rest[r][c], 0.0);
             }
         }
     }

@@ -245,7 +245,9 @@ impl Solver {
             if k <= 0.0 {
                 continue;
             }
-            let Some((g, hess)) = bend::force_hessian(order.map(|v| y[v as usize]), 0.0) else {
+            let moved = h.iter().any(|&v| y[v as usize] != mesh.rest[v as usize]);
+            let Some((g, hess)) = bend::force_hessian(order.map(|v| y[v as usize]), 0.0, moved)
+            else {
                 continue;
             };
             for a in 0..4 {
