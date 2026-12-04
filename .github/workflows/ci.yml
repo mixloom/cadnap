@@ -40,6 +40,22 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y binaryen
       - name: Build WASM and run npm smoke tests
         run: npm run build:wasm && npm test
+      - name: Install wasm-bindgen
+        run: cargo install wasm-bindgen-cli --version 0.2.126 --locked
+      # wasm-size-budget holds the most bytes cadnap-wasm may take after gzip -9; a PR that needs
+      # more raises it in its diff and says in its body what the bytes buy.
+      - name: cadnap-wasm size budget
+        run: |
+          RUSTFLAGS="--remap-path-prefix=$HOME=/home" cargo build --locked --profile wasm-release --target wasm32-unknown-unknown -p cadnap-wasm
+          wasm-bindgen --target web --out-dir target/cadnap-wasm-size target/wasm32-unknown-unknown/wasm-release/cadnap_wasm.wasm
+          wasm=target/cadnap-wasm-size/cadnap_wasm_bg.wasm
+          size=$(gzip -9 -c < $wasm | wc -c)
+          budget=$(cat wasm-size-budget)
+          echo "cadnap-wasm: $(wc -c < $wasm) B raw, $size B gzip -9, budget $budget B"
+          if [ "$size" -gt "$budget" ]; then
+            echo "::error::cadnap-wasm is $size B after gzip -9, over the $budget B in wasm-size-budget"
+            exit 1
+          fi
 
   local-path-guard:
     name: Local path guard

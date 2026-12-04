@@ -16,7 +16,8 @@ use crate::math::{M3, V3};
 use crate::matrix::{BlockCsr, System};
 use crate::membrane;
 use crate::pcg;
-use crate::{Params, Pin, Scene};
+use crate::stitch;
+use crate::{Params, Pin, Scene, Stitch};
 
 /// Why a step could not be taken.
 #[derive(Debug, Clone, PartialEq)]
@@ -49,6 +50,7 @@ pub struct Solver {
     stat: StaticMesh,
     analytic: Analytic,
     pins: Vec<Pin>,
+    stitches: Vec<Stitch>,
     params: Params,
     trees: Trees,
     sys: System,
@@ -69,6 +71,16 @@ impl Solver {
         let mesh = Mesh::new(scene).map_err(StepError::Scene)?;
         let stat = StaticMesh::new(&scene.colliders).map_err(StepError::Scene)?;
         let n = mesh.rest.len();
+        if scene
+            .stitches
+            .iter()
+            .flat_map(|s| s.vertices)
+            .any(|v| v as usize >= n)
+        {
+            return Err(StepError::Scene(
+                "a stitch names a vertex no shell has".into(),
+            ));
+        }
         let pairs = mesh
             .faces
             .iter()
@@ -82,6 +94,10 @@ impl Solver {
                     (h[1], h[3]),
                     (h[2], h[3]),
                 ]
+            }))
+            .chain(scene.stitches.iter().flat_map(|s| {
+                let [a, b] = s.vertices;
+                [(a, a), (a, b), (b, a), (b, b)]
             }));
         let sys = System::new(n, BlockCsr::pattern(n, pairs));
         let trees = Trees::new(&mesh, &stat);
@@ -102,6 +118,7 @@ impl Solver {
                 spheres: scene.spheres.clone(),
             },
             pins: scene.pins.clone(),
+            stitches: scene.stitches.clone(),
             params,
             trees,
             sys,
@@ -266,6 +283,27 @@ impl Solver {
         }
     }
 
+    /// Stitch springs into the fixed pattern, after the elastic terms as ppf assembles them.
+    fn stitches(&mut self, y: &[V3], force: &mut [V3]) {
+        let (mesh, factor) = (&self.mesh, self.params.stitch_length_factor);
+        for s in &self.stitches {
+            let v = s.vertices.map(|i| i as usize);
+            let (g, h) = stitch::force_hessian(
+                v.map(|i| y[i]),
+                v.map(|i| mesh.vert_reach[i].ghat),
+                v.map(|i| mesh.vert_reach[i].offset),
+                factor,
+                s.stiffness,
+            );
+            for a in 0..2 {
+                force[v[a]] += g[a];
+                for b in 0..2 {
+                    self.sys.add_fixed(v[a], v[b], h[a][b]);
+                }
+            }
+        }
+    }
+
     /// One implicit step of `params.dt` (or less, when contact holds it back).
     pub fn advance(&mut self) -> Result<(), StepError> {
         let n = self.x.len();
@@ -314,6 +352,7 @@ impl Solver {
             self.sys.clear();
             self.momentum(&y, &target, dt, &mut force);
             self.elastic(&y, &mut force);
+            self.stitches(&y, &mut force);
             let reference = self.sys.fixed.clone();
             let eval = Eval {
                 mesh: &self.mesh,
