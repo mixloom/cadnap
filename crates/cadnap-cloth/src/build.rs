@@ -155,7 +155,10 @@ fn hinges_of(faces: &[[u32; 3]]) -> (Vec<[u32; 4]>, Vec<[u32; 2]>) {
     (hinges, hinge_faces)
 }
 
-fn rest_inverse(x: [V3; 3]) -> Result<M2, String> {
+/// The inverse of a face's rest shape in its tangent plane. Where the face has a UV direction
+/// (`uv_dir`, the unit direction of its first UV edge) the shape is turned to it and scaled by
+/// `shrink` along UV x and y (ppf's `shell_rest_frame`, `shrunk_shell_rest`).
+fn rest_inverse(x: [V3; 3], uv_dir: Option<[f32; 2]>, shrink: [f32; 2]) -> Result<M2, String> {
     let c0 = x[1] - x[0];
     let c1 = x[2] - x[0];
     let n = c0.cross(c1);
@@ -165,7 +168,18 @@ fn rest_inverse(x: [V3; 3]) -> Result<M2, String> {
     };
     let e2 = unit(n.cross(c0));
     let e1 = unit(c0);
-    let d = M2([[e1.dot(c0), e1.dot(c1)], [e2.dot(c0), e2.dot(c1)]]);
+    let mut d = M2([[e1.dot(c0), e1.dot(c1)], [e2.dot(c0), e2.dot(c1)]]);
+    if let Some([c, s]) = uv_dir {
+        let r = d.0;
+        let turned = [
+            [c * r[0][0] - s * r[1][0], c * r[0][1] - s * r[1][1]],
+            [s * r[0][0] + c * r[1][0], s * r[0][1] + c * r[1][1]],
+        ];
+        d = M2([
+            [shrink[0] * turned[0][0], shrink[0] * turned[0][1]],
+            [shrink[1] * turned[1][0], shrink[1] * turned[1][1]],
+        ]);
+    }
     let det = d.det();
     if !(det.is_finite() && det != 0.0) {
         return Err("a shell face has zero area".into());
@@ -219,11 +233,24 @@ impl Mesh {
             Vec::new(),
             Vec::new(),
         );
+        // Per face: its UV corners and the material's shrink.
+        let (mut face_uv, mut face_shrink): (Vec<Option<[[f32; 2]; 3]>>, _) =
+            (Vec::new(), Vec::new());
         for shell in &scene.shells {
             let base = rest.len() as u32;
             let m = shell.material;
             if !(m.density > 0.0 && m.young > 0.0 && m.poisson > 0.0 && m.poisson < 0.5) {
                 return Err("a shell needs density > 0, young > 0 and 0 < poisson < 0.5".into());
+            }
+            if !(m.shrink_x > 0.0 && m.shrink_y > 0.0) {
+                return Err("a shell's shrink must be positive".into());
+            }
+            if shell
+                .uv
+                .as_ref()
+                .is_some_and(|uv| uv.len() != shell.vertices.len())
+            {
+                return Err("a shell's uv needs one coordinate per vertex".into());
             }
             rest.extend(shell.vertices.iter().map(|&p| v3(p)));
             let mu = m.young / (2.0 * (1.0 + m.poisson));
@@ -240,6 +267,13 @@ impl Mesh {
                 face_mu.push(mu);
                 face_lambda.push(lambda);
                 face_bend.push(m.bend);
+                face_uv.push(
+                    shell
+                        .uv
+                        .as_ref()
+                        .map(|uv| f.map(|v| uv[(v - base) as usize])),
+                );
+                face_shrink.push([m.shrink_x, m.shrink_y]);
                 face_reach.push(Reach {
                     ghat: m.contact_gap,
                     offset: m.contact_offset,
@@ -257,12 +291,14 @@ impl Mesh {
         let pinned = |v: u32| vert_pin[v as usize].is_some();
         let inv_rest = faces
             .iter()
-            .map(|f| {
-                rest_inverse([
-                    rest[f[0] as usize],
-                    rest[f[1] as usize],
-                    rest[f[2] as usize],
-                ])
+            .enumerate()
+            .map(|(i, f)| {
+                let uv_dir = face_uv[i].and_then(|uv| {
+                    let e = [uv[1][0] - uv[0][0], uv[1][1] - uv[0][1]];
+                    let l = (e[0] * e[0] + e[1] * e[1]).sqrt();
+                    (l > 0.0).then(|| [e[0] / l, e[1] / l])
+                });
+                rest_inverse(f.map(|v| rest[v as usize]), uv_dir, face_shrink[i])
             })
             .collect::<Result<Vec<_>, _>>()?;
         let face_fixed: Vec<bool> = faces.iter().map(|f| f.iter().all(|&v| pinned(v))).collect();

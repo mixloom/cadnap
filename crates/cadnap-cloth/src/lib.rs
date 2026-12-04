@@ -1,8 +1,8 @@
 //! cadnap's cloth core: a deterministic, single-precision port of the shell part of
 //! ppf-contact-solver (ZOZO Research, Apache-2.0): implicit Newton steps solved by
 //! block-Jacobi PCG, Baraff-Witkin membrane and dihedral bending, cubic-barrier contact
-//! (self, between shells, against static meshes, walls and spheres) kept penetration-free by a CCD line
-//! search over linear BVHs, with fixed and scripted pins.
+//! (self, between shells, against static meshes, walls and spheres) kept penetration-free by a
+//! CCD line search over linear BVHs, with fixed and scripted pins, vertex stitches and UV shrink.
 //!
 //! One thread, one summation order: the same scene gives the same bytes on every run.
 
@@ -19,6 +19,7 @@ mod membrane;
 mod pcg;
 mod solver;
 mod sphere;
+mod stitch;
 
 pub use solver::{Solver, StepError};
 
@@ -31,6 +32,9 @@ pub struct Material {
     pub young: f32,
     pub poisson: f32,
     pub bend: f32,
+    /// The rest shape scaled along UV x and y (1 keeps it); needs `Shell::uv`.
+    pub shrink_x: f32,
+    pub shrink_y: f32,
     /// The distance at which contact starts pushing, m.
     pub contact_gap: f32,
     /// Extra thickness kept on top of the gap, m.
@@ -42,7 +46,17 @@ pub struct Material {
 pub struct Shell {
     pub vertices: Vec<[f32; 3]>,
     pub faces: Vec<[u32; 3]>,
+    /// A texture coordinate per vertex: the material frame for shrink.
+    pub uv: Option<Vec<[f32; 2]>>,
     pub material: Material,
+}
+
+/// Pulls one vertex toward another, in the same shell or across shells (vertices indexed across
+/// all shells, in order); it rests at the two vertices' mean contact gap.
+#[derive(Clone, Copy, Debug)]
+pub struct Stitch {
+    pub vertices: [u32; 2],
+    pub stiffness: f32,
 }
 
 /// A triangle mesh that never moves.
@@ -101,6 +115,8 @@ pub struct Params {
     pub target_toi: f32,
     pub min_newton_steps: u32,
     pub max_newton_steps: u32,
+    /// A stitch's spring stops stiffening past this many rest lengths.
+    pub stitch_length_factor: f32,
 }
 
 impl Default for Params {
@@ -119,6 +135,7 @@ impl Default for Params {
             target_toi: 0.25,
             min_newton_steps: 0,
             max_newton_steps: 2048,
+            stitch_length_factor: 10.0,
         }
     }
 }
@@ -130,5 +147,6 @@ pub struct Scene {
     pub walls: Vec<Wall>,
     pub spheres: Vec<Sphere>,
     pub pins: Vec<Pin>,
+    pub stitches: Vec<Stitch>,
     pub params: Params,
 }

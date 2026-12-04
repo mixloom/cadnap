@@ -12,9 +12,14 @@ const read = (name, Type) => {
   return new Type(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength));
 };
 const frames = Number(framesArg);
-// The material ppf runs in run_ppf_scene.py.
-const cloth = new Cloth(read("V.f32", Float32Array), read("F.u32", Uint32Array), read("pin.u32", Uint32Array),
-  1.0, 5500.0, 0.35, 4.3, 1e-3, 0.0, read("BV.f32", Float32Array), read("BF.u32", Uint32Array));
+const optional = (name, Type) => { try { return read(name, Type); } catch { return new Type(0); } };
+// The scene's material (else the cotton of run_ppf_scene.py).
+const m = optional("material.f32", Float32Array);
+const [density, young, poisson, bend, sx, sy] = m.length ? m : [1.0, 5500.0, 0.35, 4.3, 1.0, 1.0];
+const cloth = new Cloth(read("V.f32", Float32Array), read("F.u32", Uint32Array), optional("UV.f32", Float32Array),
+  read("pin.u32", Uint32Array), new Float32Array([density, young, poisson, bend, sx, sy, 1e-3, 0]),
+  read("BV.f32", Float32Array), read("BF.u32", Uint32Array), optional("stitch.u32", Uint32Array),
+  optional("stitch_k.f32", Float32Array));
 const all = [cloth.frame(0)];
 const start = performance.now();
 for (let f = 1; f <= frames; f++) all.push(cloth.frame(f));
