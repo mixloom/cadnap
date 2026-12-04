@@ -28,6 +28,8 @@ export interface FormaSyncStatus {
   rev: number;
   stale_render: boolean;
   stale_export: boolean;
+  parts: number;
+  last_part: string | null;
   text: string;
 }
 
@@ -50,6 +52,7 @@ export interface FormaLintReport {
   findings: FormaLintFinding[];
   contacts: FormaPartContact[];
   text: string;
+  critique: string | null;
 }
 
 export interface FormaInvariants {
@@ -73,6 +76,55 @@ export interface FormaInvariants {
   bbox_max: [number, number, number];
   size: [number, number, number];
   tags: Record<string, number>;
+}
+
+export interface FormaPlanarRegion {
+  orientation: string;
+  normal: [number, number, number];
+  offset: number;
+  area: number;
+  centroid: [number, number, number];
+  bbox_min: [number, number, number];
+  bbox_max: [number, number, number];
+  span: [number, number, number];
+  face_count: number;
+}
+
+export interface FormaCylindricalFeature {
+  kind: "bore" | "boss" | string;
+  axis_label: string;
+  axis: [number, number, number];
+  center: [number, number, number];
+  radius: number;
+  diameter: number;
+  height: number;
+  arc_deg: number;
+  face_count: number;
+}
+
+export interface FormaWallThickness {
+  min: number;
+  median: number;
+  samples: number;
+}
+
+export interface FormaMeshFeatures {
+  bbox_min: [number, number, number];
+  bbox_max: [number, number, number];
+  size: [number, number, number];
+  center: [number, number, number];
+  surface_area: number;
+  symmetry: [boolean, boolean, boolean];
+  wall_thickness: FormaWallThickness | null;
+  planes: FormaPlanarRegion[];
+  cylinders: FormaCylindricalFeature[];
+}
+
+export interface FormaFeaturesResult {
+  part: string;
+  unit: FormaUnit | string;
+  text: string;
+  features: FormaMeshFeatures;
 }
 
 export interface FormaObservation {
@@ -133,6 +185,8 @@ export interface TopicOptions {
 export class FormaSession {
   /** Set the session model unit (`m`, `cm`, `mm`, `um`, `in`, `ft`). */
   setUnit(unit: FormaUnit | string): string;
+  /** Attach an in-memory binary asset (`.glb`, `.obj`, `.stl`) for `load("name")` calls in WASM. */
+  insertAsset(name: string, bytes: Uint8Array): string;
   /** Evaluate a modeling script transactionally and return invariants + diff. */
   eval(code: string, opts?: SessionEvalOptions): FormaObservation;
   /** Inspect current scene invariants without mutating state. */
@@ -157,6 +211,8 @@ export class FormaSession {
   exportSceneSvg(): string;
   /** Compute topological & spatial invariants for the current or named part. */
   invariants(part?: string): FormaInvariants;
+  /** Compile (lazily cached) geometric features (planes, bores/bosses, symmetry, wall thickness). */
+  features(part?: string): FormaFeaturesResult;
   /** Release this session's memory from the WASM heap. */
   free(): void;
 }

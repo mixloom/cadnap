@@ -6,7 +6,7 @@ Forma is a ~1.7 MB native (~0.8 MB WASM) pure-Rust headless 3D polyhedral modeli
 
 ## 1. Connect via MCP (`forma-mcp`) — Recommended
 
-`forma-mcp` is a stateful stdio JSON-RPC 2.0 server with **4 tools** totaling **900 `o200k` tokens** (including the full 485-token `Forma-Pipe` syntax spec), with full Native ↔ WASM (`forma-3d-mcp`) parity and optional `--log <path>` / `FORMA_MCP_LOG` JSONL session journaling.
+`forma-mcp` is a stateful stdio JSON-RPC 2.0 server with **4 tools** totaling **~1,000 `o200k` tokens** (including the compact `Forma-Pipe` syntax spec and advertised topic ops), with full Native ↔ WASM (`forma-3d-mcp`) parity, automatic zero-token-when-clean lint on `eval`, and optional `--log <path>` / `FORMA_MCP_LOG` JSONL session journaling.
 
 Build the binary once:
 ```bash
@@ -25,13 +25,13 @@ Add to your MCP client config (Claude Code, Cursor, Codex, Antigravity, etc.) �
 }
 ```
 
-> Also see [`SKILL.md`](SKILL.md) for a compact, drop-in Agent Skill file ready for LLM skill loaders.
+> Also see [`docs/agent-setup.md`](docs/agent-setup.md) for an agent-driven interactive setup runbook and [`SKILL.md`](SKILL.md) for a compact, drop-in Agent Skill file ready for LLM skill loaders.
 
 ### Exposed Tools
 | Tool | Purpose |
 |---|---|
 | `eval` | Execute transactional `Forma-Pipe` code (`strict: true` auto-rolls back any non-manifold result); scalar variables persist across `eval` calls; delta-first `observe()` collapses unchanged healthy parts on >2-part incremental edits and emits `sync:` only when prior renders/exports go stale. Pass `out: ["preview.png", "part.glb", ...]` (with optional `scene`, `size`, `view`) to build, render, and export in **1 turn**. |
-| `inspect` | Inspect scene invariants without mutating state, drill into one part (`part: "name"`), run deterministic Layer A craftsmanship lint + pairwise assembly contact graph (`lint: true`), or load a progressive spec (`topic`: `deform`, `curves`, `uv`, `remesh`, `scene`). |
+| `inspect` | Inspect scene invariants without mutating state, drill into one part with compiled CAD facts (`part: "name"` — invariants, sync status, planes, cylindrical bores/bosses, symmetry, `min`/`p01`/`med` wall thickness), run deterministic Layer A craftsmanship lint + pairwise assembly contact graph (`lint: true`), or load a progressive spec (`topic`: `deform`, `curves`, `uv`, `remesh`, `scene`). |
 | `tx` | O(1) copy-on-write state control: `checkpoint`, `rollback`, `undo`, `reset` (rolls back both geometry and scalar variables). |
 | `export` | Export to `.glb` (glTF 2.0 Y-up, PBR + UVs), faceted `.step` (planar faces), `.3mf`, `.stl`, `.obj`, `.svg` blueprint, `.blend` (via Blender bridge), or render a zero-GPU studio `.png` preview (`~20–75 KB` in ~2.8 ms). Supports `paths: [...]` batching, `scene: true` multi-part export/render, and `view: "quad\|front\|back\|right\|left\|top\|iso"`. |
 

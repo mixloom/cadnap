@@ -366,6 +366,7 @@ fn max_call_positional(name: &str) -> Option<usize> {
         "bezier" => 2,
         "nurbs" | "bspline" => 3,
         "clearance" | "section" => 2,
+        "features" | "facts" => 1,
         "checkpoint" | "rollback" | "del" | "remove" | "units" | "unit" => 1,
         "undo" => 0,
         "box" => 3,
@@ -427,7 +428,7 @@ fn check_positional_count(n: usize, max: Option<usize>, allowed_kw: Option<&[&st
 const CALL_NAMES: &[&str] = &[
     "box", "cyl", "cylinder", "prism", "cone", "frustum", "sphere", "torus", "revolve", "arc_tube", "tube", "extrude2d",
     "pipe", "hollow_cyl", "loft", "sheet", "thread", "helix", "sweep", "text3d", "text", "gear", "load", "import", "bezier", "nurbs",
-    "bspline", "clearance", "section", "checkpoint", "rollback", "undo", "units", "unit", "del", "remove", "group", "inst", "instance", "sqrt", "sin",
+    "bspline", "clearance", "section", "features", "facts", "checkpoint", "rollback", "undo", "units", "unit", "del", "remove", "group", "inst", "instance", "sqrt", "sin",
     "cos", "tan", "asin", "acos", "atan", "atan2", "abs", "deg", "rad",
 ];
 
@@ -447,6 +448,16 @@ fn unknown_name_hint(name: &str, known: &[&str]) -> String {
         _ => String::new(),
     };
     format!("{suggestion}; accepted: {}", known.join(", "))
+}
+
+/// Append a compact 1-line usage signature when a progressive-topic op fails so agents can self-correct without an extra `inspect(topic=...)` turn.
+fn attach_topic_usage_hint(name: &str, err: String) -> String {
+    if let Some(usage) = crate::op_usage_hint(name) {
+        if !err.contains("usage:") {
+            return format!("{err} (usage: {usage})");
+        }
+    }
+    err
 }
 
 fn is_reserved_constant(name: &str) -> bool {
@@ -498,6 +509,7 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
         "nurbs" | "bspline" => &["points", "pts", "degree", "deg", "segs", "segments", "weights"],
         "clearance" => &["a", "b"],
         "section" => &["part", "p", "z"],
+        "features" | "facts" => &["part", "p"],
         "checkpoint" | "rollback" | "del" | "remove" => &["name", "tag"],
         "group" => &["path", "name", "parts", "children"],
         "inst" | "instance" => &["part", "mesh", "proto", "at", "pos", "rot", "rotate", "scale", "group", "parent", "name"],
@@ -1305,6 +1317,18 @@ impl<'a> Parser<'a> {
         arg_names: &ArgNames,
         line: usize,
     ) -> Result<Val, String> {
+        self.eval_call_inner(name, pos, kw, arg_names, line)
+            .map_err(|err| attach_topic_usage_hint(name, err))
+    }
+
+    fn eval_call_inner(
+        &mut self,
+        name: &str,
+        pos: Vec<Val>,
+        kw: HashMap<String, Val>,
+        arg_names: &ArgNames,
+        line: usize,
+    ) -> Result<Val, String> {
         if let Some(mdef) = self.macros.get(name).cloned() {
             return self.eval_macro_call(name, mdef, pos, kw, line);
         }
@@ -1403,6 +1427,30 @@ impl<'a> Parser<'a> {
                 let rep = forma_core::spatial::section_z(&m, z);
                 self.scene.push_note(rep.summary(part_name));
                 return Ok(Val::Num(rep.area));
+            }
+            "features" | "facts" => {
+                let (val, part_name) = if let Some(v) = pos.first() {
+                    (v, arg_names.pos.first().and_then(|o| o.as_deref()))
+                } else if let Some(v) = kw.get("part") {
+                    (v, arg_names.kw.get("part").map(String::as_str))
+                } else if let Some(v) = kw.get("p") {
+                    (v, arg_names.kw.get("p").map(String::as_str))
+                } else {
+                    return Err(format!("{ctx}: missing part"));
+                };
+                if let Some(name) = part_name {
+                    if let Ok((_, rep)) = self.scene.features(Some(name)) {
+                        let count = (rep.planes.len() + rep.cylinders.len()) as f64;
+                        let summary = rep.summary(name, self.scene.unit);
+                        self.scene.push_note(summary);
+                        return Ok(Val::Num(count));
+                    }
+                }
+                let m = val.as_mesh(&ctx)?;
+                let rep = forma_core::features::extract_features(&m);
+                let count = (rep.planes.len() + rep.cylinders.len()) as f64;
+                self.scene.push_note(rep.summary(part_name.unwrap_or("part"), self.scene.unit));
+                return Ok(Val::Num(count));
             }
             "checkpoint" => {
                 let tag = pos.first().or_else(|| kw.get("name")).or_else(|| kw.get("tag")).ok_or(format!("{ctx}: missing tag"))?.as_str(&ctx)?;
@@ -1953,6 +2001,18 @@ impl<'a> Parser<'a> {
     }
 
     fn apply_pipe_op(
+        &mut self,
+        mesh: PolyMesh,
+        op_name: &str,
+        pos: Vec<Val>,
+        kw: HashMap<String, Val>,
+        line: usize,
+    ) -> Result<PolyMesh, String> {
+        self.apply_pipe_op_inner(mesh, op_name, pos, kw, line)
+            .map_err(|err| attach_topic_usage_hint(op_name, err))
+    }
+
+    fn apply_pipe_op_inner(
         &mut self,
         mut mesh: PolyMesh,
         op_name: &str,
