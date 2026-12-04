@@ -1,0 +1,124 @@
+//! cadnap's cloth core: a deterministic, single-precision port of the shell part of
+//! ppf-contact-solver (ZOZO Research, Apache-2.0): implicit Newton steps solved by
+//! block-Jacobi PCG, Baraff-Witkin membrane and dihedral bending, cubic-barrier contact
+//! (self, between shells, against static meshes and walls) kept penetration-free by a CCD line
+//! search over linear BVHs, with fixed and scripted pins.
+//!
+//! One thread, one summation order: the same scene gives the same bytes on every run.
+
+mod accd;
+mod barrier;
+mod bend;
+mod build;
+mod contact;
+mod distance;
+mod lbvh;
+mod math;
+mod matrix;
+mod membrane;
+mod pcg;
+mod solver;
+
+pub use solver::{Solver, StepError};
+
+/// A shell's material, in ppf's units: `young` and the bending `bend` are per unit density
+/// (the energy is scaled by the face mass), lengths are metres.
+#[derive(Clone, Copy, Debug)]
+pub struct Material {
+    /// Mass per area, kg/m².
+    pub density: f32,
+    pub young: f32,
+    pub poisson: f32,
+    pub bend: f32,
+    /// The distance at which contact starts pushing, m.
+    pub contact_gap: f32,
+    /// Extra thickness kept on top of the gap, m.
+    pub contact_offset: f32,
+}
+
+/// A triangle mesh that moves.
+#[derive(Clone, Debug)]
+pub struct Shell {
+    pub vertices: Vec<[f32; 3]>,
+    pub faces: Vec<[u32; 3]>,
+    pub material: Material,
+}
+
+/// A triangle mesh that never moves.
+#[derive(Clone, Debug)]
+pub struct Collider {
+    pub vertices: Vec<[f32; 3]>,
+    pub faces: Vec<[u32; 3]>,
+    pub contact_gap: f32,
+    pub contact_offset: f32,
+}
+
+/// A static infinite plane; shells stay on the side `normal` points to.
+#[derive(Clone, Copy, Debug)]
+pub struct Wall {
+    pub point: [f32; 3],
+    pub normal: [f32; 3],
+    pub contact_gap: f32,
+}
+
+/// Holds a vertex (indexed across all shells, in order) where it starts, or moves it by `delta`
+/// linearly between `t_start` and `t_end` seconds.
+#[derive(Clone, Copy, Debug)]
+pub struct Pin {
+    pub vertex: u32,
+    pub motion: Option<Motion>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Motion {
+    pub delta: [f32; 3],
+    pub t_start: f64,
+    pub t_end: f64,
+}
+
+/// Solver settings; the defaults are ppf's.
+#[derive(Clone, Copy, Debug)]
+pub struct Params {
+    pub dt: f32,
+    pub fps: f64,
+    pub gravity: [f32; 3],
+    pub air_density: f32,
+    pub air_friction: f32,
+    pub cg_tol: f32,
+    pub cg_max_iter: u32,
+    pub ccd_eps: f32,
+    pub line_search_max_t: f32,
+    pub max_dx: f32,
+    pub target_toi: f32,
+    pub min_newton_steps: u32,
+    pub max_newton_steps: u32,
+}
+
+impl Default for Params {
+    fn default() -> Self {
+        Params {
+            dt: 0.01,
+            fps: 60.0,
+            gravity: [0.0, -9.8, 0.0],
+            air_density: 1e-3,
+            air_friction: 0.2,
+            cg_tol: 1e-3,
+            cg_max_iter: 10000,
+            ccd_eps: 1e-7,
+            line_search_max_t: 1.25,
+            max_dx: 1.0,
+            target_toi: 0.25,
+            min_newton_steps: 0,
+            max_newton_steps: 2048,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Scene {
+    pub shells: Vec<Shell>,
+    pub colliders: Vec<Collider>,
+    pub walls: Vec<Wall>,
+    pub pins: Vec<Pin>,
+    pub params: Params,
+}

@@ -9,6 +9,7 @@ members = [
     "crates/forma-wasm",
     "crates/cadnap-query",
     "crates/cadnap-solid",
+    "crates/cadnap-cloth",
     "crates/cadnap-wasm",
     "crates/forma-print",
 ]
@@ -30,6 +31,10 @@ opt-level = "z"
 lto = true
 codegen-units = 1
 strip = true
+
+# The cloth solver is compute-bound: optimised for speed, the rest of the module for size.
+[profile.wasm-release.package.cadnap-cloth]
+opt-level = 3
 
 [profile.static-release]
 inherits = "release"

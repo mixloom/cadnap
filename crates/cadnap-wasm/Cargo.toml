@@ -9,6 +9,7 @@ description = "cadnap's one WebAssembly module: the generic crates' exports, thr
 crate-type = ["cdylib"]
 
 [dependencies]
+cadnap-cloth = { path = "../cadnap-cloth" }
 cadnap-query = { path = "../cadnap-query" }
 cadnap-solid = { path = "../cadnap-solid" }
 forma-core = { path = "../forma-core" }
