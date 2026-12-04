@@ -1,0 +1,10 @@
+cadnap-cloth contains code ported from ZOZO's Contact Solver (ppf-contact-solver).
+
+ZOZO's Contact Solver
+Copyright 2025 Ryoichi Ando (ZOZO, Inc.)
+Licensed under the Apache License, Version 2.0 (see LICENSE-APACHE).
+https://github.com/st-tech/ppf-contact-solver
+
+Every ported file names its source file in its header. The ports are modified: rewritten
+from CUDA/C++ and Rust into plain single-threaded Rust, with features the port does not
+need removed. The rest of cadnap is GPL-3.0-or-later.

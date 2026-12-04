@@ -1,0 +1,13 @@
+[package]
+name = "cadnap-cloth"
+description = "Cloth and soft shells: implicit Baraff-Witkin membrane, hinge bending and penetration-free contact, ported from ppf-contact-solver"
+version.workspace = true
+edition.workspace = true
+license = "GPL-3.0-or-later AND Apache-2.0"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+# One atan2 on every target, so native and wasm runs give the same bytes.
+libm = { version = "=0.2.16", default-features = false }
