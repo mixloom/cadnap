@@ -278,7 +278,15 @@ pub fn bevel_edges(
     segments: usize,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
-    bevel_edges_with_warning(mesh, sel, width, segments, op_id).map(|(m, _)| m)
+    // A width the edges cannot take fails here: a silently narrower bevel is not what was asked,
+    // and on a concave outline it can fold the solid into itself.
+    let (out, _, fits) = bevel_edges_fitted(mesh, sel, width, segments, op_id)?;
+    match fits {
+        Some(most) => Err(format!(
+            "bevel: width {width} is too wide for these edges; at most {most:.4} fits (keep a bevel well under half the thinnest face it cuts into)"
+        )),
+        None => Ok(out),
+    }
 }
 
 /// Bevel selected edges, optionally returning a non-fatal warning (e.g. when `segments > 1`
@@ -290,8 +298,19 @@ pub fn bevel_edges_with_warning(
     segments: usize,
     op_id: u32,
 ) -> Result<(PolyMesh, Option<String>), String> {
+    bevel_edges_fitted(mesh, sel, width, segments, op_id).map(|(m, w, _)| (m, w))
+}
+
+/// The bevel, its warning, and the widest width that fits when `width` had to be clamped to it.
+fn bevel_edges_fitted(
+    mesh: &PolyMesh,
+    sel: &EdgeSelector,
+    width: f64,
+    segments: usize,
+    op_id: u32,
+) -> Result<(PolyMesh, Option<String>, Option<f64>), String> {
     if width <= 1e-7 {
-        return Ok((mesh.clone(), None));
+        return Ok((mesh.clone(), None, None));
     }
     let mut warnings: Vec<String> = Vec::new();
     let clamped_segs = segments.clamp(1, 8);
@@ -322,7 +341,7 @@ pub fn bevel_edges_with_warning(
                     "bevel: width={width} clamped to {w_used:.4} to fit edge geometry"
                 ));
             }
-            return Ok((filleted, join_warnings(warnings)));
+            return Ok((filleted, join_warnings(warnings), clamped_w));
         }
     }
 
@@ -339,7 +358,7 @@ pub fn bevel_edges_with_warning(
                     "bevel: width={width} clamped to {w_used:.4} to fit edge geometry"
                 ));
             }
-            return Ok((beveled, join_warnings(warnings)));
+            return Ok((beveled, join_warnings(warnings), clamped_w));
         }
     }
 
@@ -355,7 +374,7 @@ pub fn bevel_edges_with_warning(
             "bevel: width={width} clamped to {w_used:.4} to fit edge geometry"
         ));
     }
-    Ok((out, join_warnings(warnings)))
+    Ok((out, join_warnings(warnings), clamped_w))
 }
 
 fn simplify_collinear_2d(pts: &[(f64, f64)], rel_eps: f64) -> Vec<(f64, f64)> {
@@ -1243,6 +1262,11 @@ fn bevel_general_polyhedron(
                     }
                     shift = shift + d_next * eff;
                 }
+                // A reflex corner (a concave outline's inner corner) insets the other way: the
+                // offset edges meet on the face, not past its corner.
+                if e_prev_sel && e_next_sel && d_next.cross(d_prev).dot(mesh.face_normal(fi)) < 0.0 {
+                    shift = -shift;
+                }
                 if shift.len_sq() < 1e-12 {
                     p.lerp(c, 0.1)
                 } else {
@@ -1308,6 +1332,11 @@ fn bevel_general_polyhedron(
     }
 
     // Fill vertex corner patches for every affected vertex (BTreeMap for deterministic order)
+    let quad_edges: HashSet<(usize, usize)> = out
+        .faces
+        .iter()
+        .flat_map(|f| (0..f.verts.len()).map(move |i| (f.verts[i], f.verts[(i + 1) % f.verts.len()])))
+        .collect();
     let mut v_to_faces: std::collections::BTreeMap<usize, Vec<usize>> = std::collections::BTreeMap::new();
     for (fi, f) in mesh.faces.iter().enumerate() {
         for &vi in &f.verts {
@@ -1342,7 +1371,12 @@ fn bevel_general_polyhedron(
             })
             .collect();
         corners.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let poly: SmallVec<[usize; 4]> = corners.into_iter().map(|(_, vi)| vi).collect();
+        let mut poly: SmallVec<[usize; 4]> = corners.into_iter().map(|(_, vi)| vi).collect();
+        // The angle order fixes the cycle, not its turn (a concave corner's mean normal can face
+        // in): wind it against the bevel quad that already runs along its first edge.
+        if poly.len() >= 3 && quad_edges.contains(&(poly[0], poly[1])) {
+            poly.reverse();
+        }
         if poly.len() >= 3 {
             out.add_face(poly, op_id, Some("bevel_corner"));
         }
