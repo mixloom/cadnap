@@ -111,15 +111,12 @@ fn main() {
     };
     let mut solver = Solver::new(&scene).expect("scene");
     let start = Instant::now();
-    let (mut steps, mut newton, mut pcg) = (0u32, 0u32, 0u32);
     while solver.frames().len() <= frames {
-        solver
-            .advance()
-            .unwrap_or_else(|e| panic!("step {steps} at t = {}: {e}", solver.time()));
-        steps += 1;
-        newton += solver.last_newton;
-        pcg += solver.last_pcg;
+        solver.advance().unwrap_or_else(|e| {
+            panic!("step {} at t = {}: {e}", solver.stats.steps, solver.time())
+        });
     }
+    let (steps, newton, pcg) = (solver.stats.steps, solver.stats.newton, solver.stats.pcg);
     let seconds = start.elapsed().as_secs_f64();
     let bytes: Vec<u8> = solver.frames()[..=frames]
         .iter()

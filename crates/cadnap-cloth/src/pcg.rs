@@ -121,8 +121,32 @@ fn l1(a: &[V3]) -> f32 {
         .fold(0.0, |s, v| s + v[0].abs() + v[1].abs() + v[2].abs())
 }
 
-/// Solves `A x = b` from the seed in `x`; answers the iteration count.
-pub fn solve(a: &System, b: &[V3], x: &mut [V3], tol: f32, max_iter: u32) -> Result<u32, String> {
+/// An early stop for a solve whose direction the line search is expected to cut (ppf's
+/// `cut_solve.rs`): `bound` holds each row's `dt^2 / mass` (1 on a prescribed row), so that
+/// `r . bound r` bounds the model decrease the iterate still misses, and `start`, when given,
+/// is where the solve starts instead of the seed.
+pub struct Early<'a> {
+    pub bound: &'a [f32],
+    pub start: Option<&'a [V3]>,
+}
+
+/// The most of the direction's energy an early-stopped solve may still miss, as a fraction of
+/// what it holds.
+const MISSED_ENERGY_RATIO: f32 = 0.1;
+/// Iterations between two looks at the early stop's bound.
+const LOOK_STRIDE: u32 = 4;
+
+/// Solves `A x = b` from the seed in `x`; answers the iteration count and whether it stopped
+/// early (`early`: on the bound, or at `tol` from a carried start, which is not a solve from the
+/// seed and is never taken whole).
+pub fn solve(
+    a: &System,
+    b: &[V3],
+    x: &mut [V3],
+    tol: f32,
+    max_iter: u32,
+    early: Option<Early>,
+) -> Result<(u32, bool), String> {
     let n = b.len();
     let minv = (0..n)
         .map(|i| block_inverse(a.diagonal(i)))
@@ -132,7 +156,17 @@ pub fn solve(a: &System, b: &[V3], x: &mut [V3], tol: f32, max_iter: u32) -> Res
     let mut r: Vec<V3> = (0..n).map(|i| b[i] - ap[i]).collect();
     let err0 = l1(&r);
     if err0 == 0.0 {
-        return Ok(0);
+        return Ok((0, false));
+    }
+    // The model's decrease is counted from the seed: `x . (b + r)` there.
+    let held_at_seed = early.as_ref().map_or(0.0, |_| held(x, b, &r));
+    let carried = early.as_ref().and_then(|e| e.start).is_some();
+    if let Some(start) = early.as_ref().and_then(|e| e.start) {
+        x.copy_from_slice(start);
+        a.apply(x, &mut ap);
+        for i in 0..n {
+            r[i] = b[i] - ap[i];
+        }
     }
     let mut z: Vec<V3> = (0..n).map(|i| minv[i] * r[i]).collect();
     let mut p = z.clone();
@@ -152,7 +186,14 @@ pub fn solve(a: &System, b: &[V3], x: &mut [V3], tol: f32, max_iter: u32) -> Res
             r[i] -= alpha * ap[i];
         }
         if l1(&r) / err0 < tol {
-            return Ok(iter);
+            return Ok((iter, carried));
+        }
+        if let Some(e) = early.as_ref().filter(|_| iter % LOOK_STRIDE == 0) {
+            let gained = held(x, b, &r) - held_at_seed;
+            let missing = (0..n).fold(0.0, |s, i| s + e.bound[i] * r[i].sq());
+            if gained > 0.0 && missing > 0.0 && missing <= MISSED_ENERGY_RATIO * gained {
+                return Ok((iter, true));
+            }
         }
         for i in 0..n {
             z[i] = minv[i] * r[i];
@@ -165,4 +206,9 @@ pub fn solve(a: &System, b: &[V3], x: &mut [V3], tol: f32, max_iter: u32) -> Res
         rz0 = rz1;
     }
     Err(format!("PCG did not converge in {max_iter} iterations"))
+}
+
+/// Twice the quadratic model's decrease from zero to `x`, whose residual is `r`.
+fn held(x: &[V3], b: &[V3], r: &[V3]) -> f32 {
+    (0..x.len()).fold(0.0, |s, i| s + x[i].dot(b[i] + r[i]))
 }

@@ -62,9 +62,61 @@ pub struct Solver {
     time: f64,
     frame: i32,
     frames: Vec<Vec<[f32; 3]>>,
-    /// Newton iterations and PCG iterations of the last step.
-    pub last_newton: u32,
-    pub last_pcg: u32,
+    /// The work done so far.
+    pub stats: Stats,
+    /// Whether the next solve's direction is expected to be cut, and what it may start from.
+    expect: Expectation,
+    carried: Option<Vec<V3>>,
+}
+
+/// ppf's `cut_solve::Expectation`: a solve may stop early once the last two line searches were
+/// cut (for a step's first solve, the first line searches of the last two steps) and the last
+/// solve to `cg_tol` was long enough for stopping early to save anything.
+#[derive(Default)]
+struct Expectation {
+    cuts_in_a_row: u32,
+    first_cuts_in_a_row: u32,
+    first_search_pending: bool,
+    last_full_solve: u32,
+}
+
+impl Expectation {
+    const CUTS: u32 = 2;
+    const SHORTEST_FULL_SOLVE: u32 = 128;
+    fn begin_step(&mut self) {
+        self.cuts_in_a_row = if self.first_cuts_in_a_row >= Self::CUTS {
+            Self::CUTS
+        } else {
+            0
+        };
+        self.first_search_pending = true;
+    }
+    fn expects_cut(&self) -> bool {
+        self.cuts_in_a_row >= Self::CUTS && self.last_full_solve >= Self::SHORTEST_FULL_SOLVE
+    }
+    fn record_search(&mut self, cut: bool) {
+        self.cuts_in_a_row = if cut { self.cuts_in_a_row + 1 } else { 0 };
+        if std::mem::take(&mut self.first_search_pending) {
+            self.first_cuts_in_a_row = if cut { self.first_cuts_in_a_row + 1 } else { 0 };
+        }
+    }
+}
+
+/// The most of an early-stopped direction a step takes.
+const HELD_BACK_FRACTION: f32 = 0.8;
+
+/// What the solver has done since it started, summed over every step.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Stats {
+    pub steps: u32,
+    /// Newton iterations, each one linear solve and one line search.
+    pub newton: u32,
+    /// PCG iterations over all solves.
+    pub pcg: u32,
+    /// Line searches a contact cut short.
+    pub cuts: u32,
+    /// Contact forces assembled over all Newton iterations.
+    pub contacts: u32,
 }
 
 impl Solver {
@@ -123,8 +175,9 @@ impl Solver {
             params,
             trees,
             sys,
-            last_newton: 0,
-            last_pcg: 0,
+            stats: Stats::default(),
+            expect: Expectation::default(),
+            carried: None,
         })
     }
 
@@ -332,7 +385,15 @@ impl Solver {
         let mut toi_advanced = 0.0f64;
         let mut step = 1u32;
         let mut final_step = false;
-        self.last_pcg = 0;
+        self.expect.begin_step();
+        self.carried = None;
+        // The early stop's bound, dt^2 / mass a row; none when a free vertex has no mass.
+        let bound: Option<Vec<f32>> = (0..n)
+            .map(|i| match prescribed[i] {
+                true => Some(1.0),
+                false => (self.mesh.vert_mass[i] > 0.0).then(|| dt * dt / self.mesh.vert_mass[i]),
+            })
+            .collect();
         loop {
             if !final_step && p.max_newton_steps > 0 && step >= p.max_newton_steps {
                 return Err(StepError::Stalled);
@@ -372,11 +433,28 @@ impl Solver {
             };
             contact::assemble(&mut self.trees, &eval, &mut self.sys, &mut force)
                 .map_err(StepError::Contact)?;
+            self.stats.contacts += self.sys.contacts;
             self.sys.finish();
             let increment: Vec<V3> = (0..n).map(|i| y[i] - target[i]).collect();
             self.sys.prescribe(&prescribed, &increment, &mut force);
-            self.last_pcg += pcg::solve(&self.sys, &force, &mut dx, p.cg_tol, p.cg_max_iter)
-                .map_err(StepError::Solve)?;
+            // A direction the line search is expected to cut may stop early (`pcg::Early`).
+            let armed = !final_step && self.expect.expects_cut();
+            if let Some(c) = self.carried.as_mut() {
+                for i in (0..n).filter(|&i| prescribed[i]) {
+                    c[i] = dx[i];
+                }
+            }
+            let early = (armed && bound.is_some()).then(|| pcg::Early {
+                bound: bound.as_deref().unwrap_or_default(),
+                start: self.carried.as_deref(),
+            });
+            let (iterations, stopped_early) =
+                pcg::solve(&self.sys, &force, &mut dx, p.cg_tol, p.cg_max_iter, early)
+                    .map_err(StepError::Solve)?;
+            self.stats.pcg += iterations;
+            if !stopped_early {
+                self.expect.last_full_solve = iterations;
+            }
             let max_dx = dx.iter().fold(0.0f32, |m, d| m.max(d.norm()));
             let toi_recale = if max_dx > 0.0 {
                 (p.max_dx / max_dx).min(1.0)
@@ -387,7 +465,7 @@ impl Solver {
             for i in 0..n {
                 y[i] = y[i] - toi_recale * dx[i];
             }
-            let toi = contact::line_search(
+            let mut toi = contact::line_search(
                 &mut self.trees,
                 &self.mesh,
                 &self.stat,
@@ -401,8 +479,21 @@ impl Solver {
             if toi <= f32::EPSILON {
                 return Err(StepError::Contact("the line search cannot move".into()));
             }
+            let cut = toi_recale * toi < 1.0;
+            self.stats.cuts += u32::from(cut);
+            // An early-stopped direction is never taken whole, and the step does not end on it.
+            let held_back = stopped_early && !cut;
+            if stopped_early {
+                toi = toi.min(HELD_BACK_FRACTION);
+            }
             if !final_step {
+                self.expect.record_search(cut);
                 toi_advanced += (1.0 - toi_advanced).max(0.0) * f64::from(toi_recale * toi);
+                // What the next solve may start from: the part of this direction left untaken.
+                self.carried = (bound.is_some() && self.expect.expects_cut()).then(|| {
+                    let rest = 1.0 - toi_recale * toi;
+                    dx.iter().map(|&d| rest * d).collect()
+                });
             }
             for i in 0..n {
                 y[i] = pre[i] + toi * (y[i] - pre[i]);
@@ -410,14 +501,15 @@ impl Solver {
             if final_step {
                 break;
             }
-            if toi_advanced >= f64::from(p.target_toi) && step >= p.min_newton_steps {
+            if toi_advanced >= f64::from(p.target_toi) && step >= p.min_newton_steps && !held_back {
                 final_step = true;
             } else {
                 step += 1;
                 self.target(&pin_pos, dt, &mut target);
             }
         }
-        self.last_newton = step + 1;
+        self.stats.steps += 1;
+        self.stats.newton += step + 1;
         let t_prev = self.time;
         self.prev_dt = dt;
         self.time += f64::from(dt);
