@@ -126,6 +126,19 @@ impl Cloth {
             .map_err(|e| JsError::new(&e.to_string()))
     }
 
+    /// What a step carries to the next, as bytes (`cadnap_cloth::Solver::state`): `restore` on a
+    /// `Cloth` made from the same arguments goes on with the same frames, bytes for bytes.
+    pub fn state(&self) -> Vec<u8> {
+        self.0.state()
+    }
+
+    /// Goes on from `state` (`state` of a `Cloth` made from the same arguments).
+    pub fn restore(&mut self, state: &[u8]) -> Result<(), JsError> {
+        self.0
+            .restore(state)
+            .map_err(|e| JsError::new(&e.to_string()))
+    }
+
     /// Every shell's vertices at `frame` (60 per second), stepping until it is reached.
     pub fn frame(&mut self, frame: u32) -> Result<Vec<f32>, JsError> {
         self.0
