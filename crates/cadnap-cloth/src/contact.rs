@@ -164,6 +164,7 @@ fn deposit<const N: usize>(
     f: V3,
     h: M3,
 ) {
+    sys.contacts += 1;
     for i in 0..N {
         force[index[i] as usize] += (scale * weight[i]) * f;
     }

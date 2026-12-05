@@ -31,7 +31,8 @@ if "wall" in d:
     scene.add.invisible.wall(d["wall"][:3].tolist(), d["wall"][3:].tolist())
 scene = scene.build()
 session = app.session.create(scene)
-session.param.set("frames", frames).set("dt", 0.01).set("fps", 60)
+# cadnap-cloth's Params defaults: one step a frame, solved until it covers 99 % of its dt.
+session.param.set("frames", frames).set("dt", 1 / 60).set("target-toi", 0.99).set("fps", 60)
 session = session.build()
 t0 = time.perf_counter()
 session.start(force=True, blocking=True)

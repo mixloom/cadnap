@@ -97,6 +97,8 @@ pub struct System {
     pub fixed: BlockCsr,
     pub extra: BlockCsr,
     pending: Vec<(u32, u32, M3)>,
+    /// Contact pairs deposited since the last `clear`.
+    pub contacts: u32,
 }
 
 impl System {
@@ -106,6 +108,7 @@ impl System {
             fixed,
             extra: BlockCsr::default(),
             pending: Vec::new(),
+            contacts: 0,
         }
     }
 
@@ -113,6 +116,7 @@ impl System {
         self.diag.iter_mut().for_each(|d| *d = M3::ZERO);
         self.fixed.val.iter_mut().for_each(|v| *v = M3::ZERO);
         self.pending.clear();
+        self.contacts = 0;
     }
 
     /// Adds a block of a pattern element (faces, hinges).

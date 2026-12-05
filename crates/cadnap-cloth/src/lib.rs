@@ -23,7 +23,7 @@ mod solver;
 mod sphere;
 mod stitch;
 
-pub use solver::{Solver, StepError};
+pub use solver::{Solver, Stats, StepError};
 
 /// A shell's material, in ppf's units: `young` and the bending `bend` are per unit density
 /// (the energy is scaled by the face mass), lengths are metres.
@@ -107,7 +107,13 @@ pub struct Motion {
     pub t_end: f64,
 }
 
-/// Solver settings; the defaults are ppf's.
+/// Solver settings. The defaults are ppf's but two, picked for settling a cover: `dt` is a whole
+/// frame (clamped to 0.9999 / fps, as ppf does) and `target_toi` is 0.99. With ppf's 0.01 and 0.25,
+/// a contact the Newton direction keeps aiming through ends every step at ~40 % of its `dt`: four or
+/// five short steps a frame, each with less implicit damping, so a cover creeps on for tens of extra
+/// frames. At 0.99 such a step keeps solving until it has covered nearly all of its `dt`; at exactly
+/// 1 it would need an uncut search to finish, and a contact that cuts every search would hold it for
+/// dozens of Newton iterations.
 #[derive(Clone, Copy, Debug)]
 pub struct Params {
     pub dt: f32,
@@ -130,7 +136,7 @@ pub struct Params {
 impl Default for Params {
     fn default() -> Self {
         Params {
-            dt: 0.01,
+            dt: 1.0 / 60.0,
             fps: 60.0,
             gravity: [0.0, -9.8, 0.0],
             air_density: 1e-3,
@@ -140,7 +146,7 @@ impl Default for Params {
             ccd_eps: 1e-7,
             line_search_max_t: 1.25,
             max_dx: 1.0,
-            target_toi: 0.25,
+            target_toi: 0.99,
             min_newton_steps: 0,
             max_newton_steps: 2048,
             stitch_length_factor: 10.0,
