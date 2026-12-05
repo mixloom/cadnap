@@ -102,6 +102,10 @@ impl Expectation {
     }
 }
 
+/// `Solver::state`'s bytes before its vertices: the vertex count, the frame, the last step's
+/// length, the time and the early stop's four numbers.
+const STATE_HEAD: usize = 36;
+
 /// The most of an early-stopped direction a step takes.
 const HELD_BACK_FRACTION: f32 = 0.8;
 
@@ -189,9 +193,77 @@ impl Solver {
         self.x.iter().map(|p| p.0)
     }
 
-    /// Frames written so far, frame 0 being the start; each holds every shell vertex.
+    /// Frames written so far, frame 0 being the start; each holds every shell vertex. After a
+    /// `restore`, those before it are empty.
     pub fn frames(&self) -> &[Vec<[f32; 3]>] {
         &self.frames
+    }
+
+    /// What a step carries to the next, as bytes: positions now and one step ago, the last step's
+    /// length, the time, the frame last written and its vertices, and the early stop's record.
+    /// `restore` on a solver made from the same scene goes on as if it had never stopped: the
+    /// frames that follow are the same bytes. `stats` are not kept.
+    pub fn state(&self) -> Vec<u8> {
+        let e = &self.expect;
+        let last = self.frames.last().expect("frame 0 is written at the start");
+        let mut out = Vec::with_capacity(STATE_HEAD + 36 * self.x.len());
+        out.extend((self.x.len() as u32).to_le_bytes());
+        out.extend(self.frame.to_le_bytes());
+        out.extend(self.prev_dt.to_le_bytes());
+        out.extend(self.time.to_le_bytes());
+        for n in [
+            e.cuts_in_a_row,
+            e.first_cuts_in_a_row,
+            u32::from(e.first_search_pending),
+            e.last_full_solve,
+        ] {
+            out.extend(n.to_le_bytes());
+        }
+        for p in self.x.iter().chain(&self.prev).map(|p| &p.0).chain(last) {
+            for c in p {
+                out.extend(c.to_le_bytes());
+            }
+        }
+        out
+    }
+
+    /// Goes on from `state` (`Solver::state` of a solver made from the same scene). The frames
+    /// before the one it was written at are left empty.
+    pub fn restore(&mut self, state: &[u8]) -> Result<(), StepError> {
+        let n = self.x.len();
+        let wrong = || StepError::Scene("the state is not this scene's".into());
+        if state.len() != STATE_HEAD + 36 * n {
+            return Err(wrong());
+        }
+        let u32_at = |i: usize| u32::from_le_bytes(state[i..i + 4].try_into().unwrap());
+        let f32_at = |i: usize| f32::from_le_bytes(state[i..i + 4].try_into().unwrap());
+        if u32_at(0) as usize != n {
+            return Err(wrong());
+        }
+        let frame = u32_at(4) as i32;
+        if frame < 0 {
+            return Err(wrong());
+        }
+        let points = |from: usize| -> Vec<V3> {
+            (0..n)
+                .map(|i| V3(std::array::from_fn(|d| f32_at(from + 12 * i + 4 * d))))
+                .collect()
+        };
+        self.frame = frame;
+        self.prev_dt = f32_at(8);
+        self.time = f64::from_le_bytes(state[12..20].try_into().unwrap());
+        self.expect = Expectation {
+            cuts_in_a_row: u32_at(20),
+            first_cuts_in_a_row: u32_at(24),
+            first_search_pending: u32_at(28) != 0,
+            last_full_solve: u32_at(32),
+        };
+        self.x = points(STATE_HEAD);
+        self.prev = points(STATE_HEAD + 12 * n);
+        self.frames = vec![Vec::new(); frame as usize];
+        self.frames
+            .push(points(STATE_HEAD + 24 * n).iter().map(|p| p.0).collect());
+        Ok(())
     }
 
     /// Steps until `frame` (at `params.fps`) has been written.
@@ -554,5 +626,97 @@ impl Solver {
             self.frames.push(out);
         }
         self.frame = self.frame.max(new_frame);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Collider, Material, Shell};
+
+    /// A sheet 3 cm over a box, falling onto it and folding over its edge.
+    fn scene() -> Scene {
+        let n = 8;
+        let vertices = (0..=n)
+            .flat_map(|j| (0..=n).map(move |i| [i as f32 * 0.03, 0.13, j as f32 * 0.03]))
+            .collect();
+        let faces = (0..n)
+            .flat_map(|j| {
+                (0..n).flat_map(move |i| {
+                    let a = j * (n + 1) + i;
+                    [[a, a + 1, a + n + 2], [a, a + n + 2, a + n + 1]]
+                })
+            })
+            .collect();
+        let [x0, x1, y1] = [-0.05f32, 0.15, 0.1];
+        let corners: Vec<[f32; 3]> = (0..8)
+            .map(|k| {
+                [
+                    if k & 1 == 0 { x0 } else { x1 },
+                    if k & 2 == 0 { 0.0 } else { y1 },
+                    if k & 4 == 0 { x0 } else { x1 },
+                ]
+            })
+            .collect();
+        let faces_box = vec![
+            [0, 1, 3],
+            [0, 3, 2],
+            [4, 6, 7],
+            [4, 7, 5],
+            [0, 4, 5],
+            [0, 5, 1],
+            [2, 3, 7],
+            [2, 7, 6],
+            [0, 2, 6],
+            [0, 6, 4],
+            [1, 5, 7],
+            [1, 7, 3],
+        ];
+        Scene {
+            shells: vec![Shell {
+                vertices,
+                faces,
+                uv: None,
+                material: Material {
+                    density: 1.0,
+                    young: 5500.0,
+                    poisson: 0.35,
+                    bend: 4.3,
+                    bend_warp: 0.0,
+                    bend_weft: 0.0,
+                    pressure: 0.0,
+                    shrink_x: 1.0,
+                    shrink_y: 1.0,
+                    contact_gap: 1e-3,
+                    contact_offset: 0.0,
+                },
+            }],
+            colliders: vec![Collider {
+                vertices: corners,
+                faces: faces_box,
+                contact_gap: 1e-3,
+                contact_offset: 0.0,
+            }],
+            ..Scene::default()
+        }
+    }
+
+    #[test]
+    fn a_restored_solver_goes_on_as_if_it_never_stopped() {
+        let mut whole = Solver::new(&scene()).unwrap();
+        whole.run_to_frame(30).unwrap();
+        let mut first = Solver::new(&scene()).unwrap();
+        first.run_to_frame(11).unwrap();
+        let mut rest = Solver::new(&scene()).unwrap();
+        rest.restore(&first.state()).unwrap();
+        assert_eq!(rest.frames()[11], first.frames()[11]);
+        rest.run_to_frame(30).unwrap();
+        assert!(whole.stats.cuts > 0, "the sheet reaches the box");
+        assert_eq!(rest.frames()[30], whole.frames()[30]);
+        assert_eq!(rest.state(), whole.state());
+        assert!(Solver::new(&scene())
+            .unwrap()
+            .restore(&first.state()[1..])
+            .is_err());
     }
 }
