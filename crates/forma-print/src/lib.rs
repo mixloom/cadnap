@@ -72,7 +72,10 @@ pub enum PrintError {
 pub type Result<T> = std::result::Result<T, PrintError>;
 
 #[derive(Debug, Clone)]
-#[expect(clippy::large_enum_variant, reason = "Keep the public input variants directly constructible from a mesh or scene.")]
+#[cfg_attr(
+    all(target_os = "windows", target_arch = "x86_64"),
+    expect(clippy::large_enum_variant, reason = "Keep the public input variants directly constructible from a mesh or scene.")
+)]
 pub enum LoadedGeometry {
     Mesh(PolyMesh),
     Scene(Scene),

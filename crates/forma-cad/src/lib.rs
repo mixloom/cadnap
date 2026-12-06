@@ -61,7 +61,10 @@ pub enum CadError {
 pub type Result<T> = std::result::Result<T, CadError>;
 
 #[derive(Debug, Clone)]
-#[expect(clippy::large_enum_variant, reason = "Keep the public input variants directly constructible from a mesh or scene.")]
+#[cfg_attr(
+    all(target_os = "windows", target_arch = "x86_64"),
+    expect(clippy::large_enum_variant, reason = "Keep the public input variants directly constructible from a mesh or scene.")
+)]
 pub enum LoadedCadInput {
     Mesh(PolyMesh),
     Scene(Scene),
