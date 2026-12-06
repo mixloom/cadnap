@@ -53,7 +53,10 @@ pub fn remesh_voxel(mesh: &PolyMesh, voxel_size: f64, op_id: u32) -> Result<Poly
     let eps_y = 1.137e-7 * h;
     let eps_z = 2.713e-7 * h;
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal voxel-grid scanline rasterizer taking scalar triangle coordinates"
+    )]
     fn project_tri_scanlines<F: FnMut(usize, usize, f64, i32)>(
         r0: f64, p0: f64, q0: f64,
         r1: f64, p1: f64, q1: f64,
@@ -163,38 +166,108 @@ pub fn remesh_voxel(mesh: &PolyMesh, voxel_size: f64, op_id: u32) -> Result<Poly
         }
     }
 
-    // Eliminate non-manifold 2x2 edge-pinch checkerboards so Surface Nets is provably NM=0!
-    for _pass in 0..4 {
+    // Eliminate all non-manifold 2x2 edge-pinch checkerboards and 2x2x2 vertex-pinches.
+    // By planar graph duality on the cube Q_3, a Surface Nets cell produces a single manifold
+    // disk neighborhood (0 non-manifold edges, 0 pinch vertices) iff both the inside corners
+    // (`mask`) and outside corners (`!mask`) are 6-connected in Q_3.
+    const fn is_connected_q3(sub: u8) -> bool {
+        if sub == 0 {
+            return true;
+        }
+        let start = sub.trailing_zeros() as u8;
+        let mut vis = 1u8 << start;
+        let mut frontier = vis;
+        while frontier != 0 {
+            let mut next = 0u8;
+            let mut f = frontier;
+            while f != 0 {
+                let c = f.trailing_zeros() as u8;
+                f &= f - 1;
+                next |= (1u8 << (c ^ 1)) | (1u8 << (c ^ 2)) | (1u8 << (c ^ 4));
+            }
+            frontier = next & sub & !vis;
+            vis |= frontier;
+        }
+        vis == sub
+    }
+    const MANIFOLD_MASK: [bool; 256] = {
+        let mut tbl = [false; 256];
+        let mut m = 0usize;
+        while m < 256 {
+            let b = m as u8;
+            tbl[m] = b == 0 || b == 255 || (is_connected_q3(b) && is_connected_q3(!b));
+            m += 1;
+        }
+        tbl
+    };
+
+    // Monotone interior-only (`false -> true`) repair guarantees termination and keeps the
+    // outer padding layer (`0` and `n-1`) strictly `false` (preserving B=0).
+    let max_passes = (nx + ny + nz).max(64);
+    for _pass in 0..max_passes {
         let mut changed = false;
-        for z in 1..(nz - 1) {
-            for y in 1..(ny - 1) {
-                for x in 1..(nx - 1) {
-                    let a = inside[idx3(x, y, z)];
-                    let b = inside[idx3(x + 1, y, z)];
-                    let c = inside[idx3(x, y + 1, z)];
-                    let d = inside[idx3(x + 1, y + 1, z)];
-                    if (a && d && !b && !c) || (!a && !d && b && c) {
-                        inside[idx3(x + 1, y, z)] = true;
-                        inside[idx3(x, y + 1, z)] = true;
-                        changed = true;
+        for z in 0..(nz - 1) {
+            let z0_in = z >= 1 && z <= nz - 2;
+            let z1_in = z < nz - 2;
+            for y in 0..(ny - 1) {
+                let y0_in = y >= 1 && y <= ny - 2;
+                let y1_in = y < ny - 2;
+                for x in 0..(nx - 1) {
+                    let mut mask = 0u8;
+                    if inside[idx3(x, y, z)] { mask |= 1; }
+                    if inside[idx3(x + 1, y, z)] { mask |= 2; }
+                    if inside[idx3(x, y + 1, z)] { mask |= 4; }
+                    if inside[idx3(x + 1, y + 1, z)] { mask |= 8; }
+                    if inside[idx3(x, y, z + 1)] { mask |= 16; }
+                    if inside[idx3(x + 1, y, z + 1)] { mask |= 32; }
+                    if inside[idx3(x, y + 1, z + 1)] { mask |= 64; }
+                    if inside[idx3(x + 1, y + 1, z + 1)] { mask |= 128; }
+                    if MANIFOLD_MASK[mask as usize] {
+                        continue;
                     }
-                    let e = inside[idx3(x, y, z + 1)];
-                    let f = inside[idx3(x + 1, y, z + 1)];
-                    if (a && f && !b && !e) || (!a && !f && b && e) {
-                        inside[idx3(x + 1, y, z)] = true;
-                        inside[idx3(x, y, z + 1)] = true;
-                        changed = true;
+                    let x0_in = x >= 1 && x <= nx - 2;
+                    let x1_in = x < nx - 2;
+                    let mut interior = 0u8;
+                    if x0_in && y0_in && z0_in { interior |= 1; }
+                    if x1_in && y0_in && z0_in { interior |= 2; }
+                    if x0_in && y1_in && z0_in { interior |= 4; }
+                    if x1_in && y1_in && z0_in { interior |= 8; }
+                    if x0_in && y0_in && z1_in { interior |= 16; }
+                    if x1_in && y0_in && z1_in { interior |= 32; }
+                    if x0_in && y1_in && z1_in { interior |= 64; }
+                    if x1_in && y1_in && z1_in { interior |= 128; }
+                    let avail = interior & !mask;
+                    let mut best_add = avail;
+                    let mut best_cnt = avail.count_ones() + 1;
+                    let mut sub = avail;
+                    while sub != 0 {
+                        let cnt = sub.count_ones();
+                        if cnt <= best_cnt
+                            && MANIFOLD_MASK[(mask | sub) as usize]
+                            && (cnt < best_cnt || sub < best_add)
+                        {
+                            best_cnt = cnt;
+                            best_add = sub;
+                        }
+                        sub = (sub - 1) & avail;
                     }
-                    let g = inside[idx3(x, y + 1, z + 1)];
-                    if (a && g && !c && !e) || (!a && !g && c && e) {
-                        inside[idx3(x, y + 1, z)] = true;
-                        inside[idx3(x, y, z + 1)] = true;
+                    if best_add != 0 {
+                        if best_add & 1 != 0 { inside[idx3(x, y, z)] = true; }
+                        if best_add & 2 != 0 { inside[idx3(x + 1, y, z)] = true; }
+                        if best_add & 4 != 0 { inside[idx3(x, y + 1, z)] = true; }
+                        if best_add & 8 != 0 { inside[idx3(x + 1, y + 1, z)] = true; }
+                        if best_add & 16 != 0 { inside[idx3(x, y, z + 1)] = true; }
+                        if best_add & 32 != 0 { inside[idx3(x + 1, y, z + 1)] = true; }
+                        if best_add & 64 != 0 { inside[idx3(x, y + 1, z + 1)] = true; }
+                        if best_add & 128 != 0 { inside[idx3(x + 1, y + 1, z + 1)] = true; }
                         changed = true;
                     }
                 }
             }
         }
-        if !changed { break; }
+        if !changed {
+            break;
+        }
     }
 
     let mut out = PolyMesh::new();
@@ -404,7 +477,7 @@ pub fn remesh_voxel(mesh: &PolyMesh, voxel_size: f64, op_id: u32) -> Result<Poly
             if cur_vol < 1e-6 || (target_vol - cur_vol).abs() / target_vol < 1e-4 {
                 break;
             }
-            for n in &mut v_norm { *n = Vec3::ZERO; }
+            v_norm.fill(Vec3::ZERO);
             let mut area_sum = 0.0f64;
             for fi in 0..out.faces.len() {
                 let fa = out.face_area(fi);
@@ -627,9 +700,7 @@ fn bisect_plane_direct(
         while cur != start && guard > 0 {
             guard -= 1;
             loop_v.push(cur);
-            let Some(cands) = next_map.get_mut(&cur) else {
-                return None;
-            };
+            let cands = next_map.get_mut(&cur)?;
             if cands.is_empty() {
                 return None;
             }
@@ -669,8 +740,9 @@ fn bisect_plane_direct(
     }
 
     // Partition loops by signed 2D area: positive => CCW outer loop, negative => CW inner hole.
-    let mut outers: Vec<(Vec<(f64, f64)>, Vec<usize>, f64)> = Vec::new();
-    let mut holes: Vec<(Vec<(f64, f64)>, Vec<usize>)> = Vec::new();
+    type OuterLoop2d = (Vec<(f64, f64)>, Vec<usize>, f64);
+    let mut outers: Vec<OuterLoop2d> = Vec::new();
+    let mut holes: Vec<crate::curves::HoleLoop2d> = Vec::new();
     for lv in loops {
         let pts: Vec<(f64, f64)> = lv.iter().map(|&vi| proj2d(vi)).collect();
         let area = crate::curves::poly_area_2d(&pts);
@@ -685,22 +757,22 @@ fn bisect_plane_direct(
     }
 
     // Assign each hole to its smallest enclosing outer loop.
-    let mut assigned_holes: Vec<Vec<(Vec<(f64, f64)>, Vec<usize>)>> = vec![Vec::new(); outers.len()];
+    let mut assigned_holes: Vec<Vec<crate::curves::HoleLoop2d>> = vec![Vec::new(); outers.len()];
     for (h_pts, h_idx) in holes {
         let probe = h_pts[0];
         let mut best_outer: Option<(usize, f64)> = None;
         for (oi, (o_pts, _, o_area)) in outers.iter().enumerate() {
-            if crate::curves::pt_in_poly_2d(probe, o_pts) {
-                if best_outer.is_none_or(|(_, ba)| *o_area < ba) {
-                    best_outer = Some((oi, *o_area));
-                }
+            if crate::curves::pt_in_poly_2d(probe, o_pts)
+                && best_outer.is_none_or(|(_, ba)| *o_area < ba)
+            {
+                best_outer = Some((oi, *o_area));
             }
         }
         let oi = best_outer?.0;
         assigned_holes[oi].push((h_pts, h_idx));
     }
 
-    for ((o_pts, o_idx, _), o_holes) in outers.into_iter().zip(assigned_holes.into_iter()) {
+    for ((o_pts, o_idx, _), o_holes) in outers.into_iter().zip(assigned_holes) {
         let cap_tris = crate::curves::triangulate_polygon_with_holes_2d(&o_pts, &o_idx, &o_holes);
         if cap_tris.is_empty() {
             return None;

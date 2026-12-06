@@ -6,18 +6,26 @@ use forma_core::selector::{EdgeSelector, FaceSelector};
 use forma_core::{PolyMesh, Scene};
 
 fn parse_f(s: &str, line: usize) -> Result<f64, String> {
+    // `inf`, `nan` and `1e999` parse as f64 too: a non-finite operand or result is an error, not a value.
+    let finite = |v: f64| {
+        if v.is_finite() {
+            Ok(v)
+        } else {
+            Err(format!("line {line}: non-finite number '{s}'"))
+        }
+    };
     // Support simple literal ratios and products like `2.0/3` or `0.5*2`.
     if let Ok(v) = s.parse::<f64>() {
-        return Ok(v);
+        return finite(v);
     }
     if let Some((a, b)) = s.split_once('/') {
         if let (Ok(x), Ok(y)) = (a.parse::<f64>(), b.parse::<f64>()) {
-            return Ok(x / y);
+            return finite(finite(x)? / finite(y)?);
         }
     }
     if let Some((a, b)) = s.split_once('*') {
         if let (Ok(x), Ok(y)) = (a.parse::<f64>(), b.parse::<f64>()) {
-            return Ok(x * y);
+            return finite(finite(x)? * finite(y)?);
         }
     }
     Err(format!("line {line}: expected number, got '{s}'"))
@@ -94,7 +102,10 @@ fn parse_prim(
                 idx += 1;
             }
             if idx < tokens.len() && is_axis_tok(tokens[idx]) {
-                axis = tokens[idx].chars().next().unwrap();
+                axis = tokens[idx]
+                    .chars()
+                    .next()
+                    .expect("axis token is non-empty");
                 idx += 1;
             }
             forma_core::primitives::make_cylinder(r, h, segs, op_id)
@@ -116,7 +127,10 @@ fn parse_prim(
                 idx += 1;
             }
             if idx < tokens.len() && is_axis_tok(tokens[idx]) {
-                axis = tokens[idx].chars().next().unwrap();
+                axis = tokens[idx]
+                    .chars()
+                    .next()
+                    .expect("axis token is non-empty");
                 idx += 1;
             }
             forma_core::primitives::make_cone(r0, r1, h, segs, op_id)
@@ -227,10 +241,12 @@ fn parse_prim(
         match tokens[idx] {
             "ax" => {
                 idx += 1;
-                if idx < tokens.len() {
-                    axis = tokens[idx].chars().next().unwrap_or('z');
-                    idx += 1;
+                match tokens.get(idx) {
+                    Some(t) if is_axis_tok(t) => axis = t.chars().next().unwrap(),
+                    Some(t) => return Err(format!("line {line}: ax: invalid axis '{t}' (usage: ax x|y|z)")),
+                    None => return Err(format!("line {line}: ax requires x|y|z")),
                 }
+                idx += 1;
             }
             "rot" => {
                 if idx + 4 > tokens.len() {
@@ -354,7 +370,7 @@ pub fn eval_compact(scene: &mut Scene, src: &str) -> Result<(), String> {
             let (idx, what) = if cmd == "subdiv" { (2, "n") } else { (4, "segs") };
             if let Some(tok) = tokens.get(idx) {
                 let v = parse_f(tok, line)?;
-                if !(v >= 0.0 && v <= 1024.0 && v.fract() == 0.0) {
+                if !((0.0..=1024.0).contains(&v) && v.fract() == 0.0) {
                     return Err(format!("line {line}: {cmd}: {what} must be a whole number >= 0 (got {tok})"));
                 }
             }
@@ -415,7 +431,7 @@ pub fn eval_compact(scene: &mut Scene, src: &str) -> Result<(), String> {
                     return Err(format!("line {line}: shl requires ID thickness [open|closed]"));
                 }
                 let t = parse_f(tokens[2], line)?;
-                let open_top = tokens.get(3).map_or(true, |&s| s != "closed");
+                let open_top = tokens.get(3).is_none_or(|&s| s != "closed");
                 scene.shell(tokens[1], t, open_top).map_err(|e| format!("line {line}: {e}"))?;
             }
             "ext" => {

@@ -419,7 +419,7 @@ pub fn audit_mesh(
         let pad = 1e-4;
         let ez_zmax = ez
             .z_max_mm
-            .map_or((inv.bbox_max[2] + dz + 1.0).max(bz + 1.0), |z| z)
+            .unwrap_or((inv.bbox_max[2] + dz + 1.0).max(bz + 1.0))
             - pad;
         let ez_box = Aabb {
             min: Vec3::new(ez.x_min_mm + pad, ez.y_min_mm + pad, ez.z_min_mm + pad),
@@ -1632,7 +1632,7 @@ pub fn audit_mesh(
         match active_mat {
             None => {
                 swaps += k - 1;
-                active_mat = Some(*lm.last().unwrap());
+                active_mat = lm.last().copied();
             }
             Some(cur) => {
                 if lm.contains(&cur) {
@@ -1643,7 +1643,7 @@ pub fn audit_mesh(
                     }
                 } else {
                     swaps += k;
-                    active_mat = Some(*lm.last().unwrap());
+                    active_mat = lm.last().copied();
                 }
             }
         }
@@ -1725,17 +1725,10 @@ pub fn audit_scene(
     material: &MaterialProfile,
     options: &DfmOptions,
 ) -> DfmReport {
-    let names = scene.part_names();
-    if names.is_empty() {
-        return audit_mesh(&PolyMesh::new(), printer, material, options);
-    }
-
-    let mut raw_parts: Vec<(String, &PolyMesh)> = Vec::with_capacity(names.len());
-    for name in names {
-        if let Ok(part) = scene.get_part(&name) {
-            raw_parts.push((name, part.as_ref()));
-        }
-    }
+    let raw_parts: Vec<_> = scene
+        .placed_nodes()
+        .map(|node| (node.name, node.world_mesh()))
+        .collect();
     if raw_parts.is_empty() {
         return audit_mesh(&PolyMesh::new(), printer, material, options);
     }
@@ -1785,11 +1778,11 @@ pub fn audit_scene(
 
     let mut empty_part_names: Vec<String> = Vec::new();
     let mut merged = PolyMesh::new();
-    let mut parts: Vec<(String, &PolyMesh, std::ops::Range<usize>, Aabb)> =
+    let mut parts: Vec<(&str, &PolyMesh, std::ops::Range<usize>, Aabb)> =
         Vec::with_capacity(raw_parts.len());
-    for (name, part) in raw_parts {
+    for &(name, ref part) in &raw_parts {
         if part.verts.is_empty() || part.faces.is_empty() {
-            empty_part_names.push(name);
+            empty_part_names.push(name.to_owned());
             continue;
         }
         let start = merged.faces.len();
@@ -2007,7 +2000,7 @@ pub fn audit_scene(
                         name_i, peval.bed_area
                     ),
                     count: part_bed_faces.len().max(1),
-                    affected_faces: part_bed_faces.clone(),
+                    affected_faces: part_bed_faces,
                     location_mm: Some([peval.com.x, peval.com.y, peval.z_min]),
                     measured_value: Some(peval.bed_area),
                     threshold_value: Some(4.0),
@@ -2024,7 +2017,7 @@ pub fn audit_scene(
                         name_i, peval.bed_area
                     ),
                     count: 1,
-                    affected_faces: part_bed_faces.clone(),
+                    affected_faces: part_bed_faces,
                     location_mm: Some([peval.com.x, peval.com.y, peval.z_min]),
                     measured_value: Some(peval.bed_area),
                     threshold_value: Some(100.0),
@@ -2211,10 +2204,7 @@ fn tri_overlaps_aabb(v0: Vec3, v1: Vec3, v2: Vec3, bb: &Aabb) -> bool {
 
     let n = edges[0].cross(edges[1]);
     let rn = h.x * n.x.abs() + h.y * n.y.abs() + h.z * n.z.abs();
-    if n.dot(p0).abs() > rn {
-        return false;
-    }
-    true
+    n.dot(p0).abs() <= rn
 }
 
 fn edge_is_downward_supported_by_face(
@@ -3168,10 +3158,7 @@ fn is_blunt_razor_boundary_edge(
             }
         }
     }
-    if edge_len < 2.0 * min_wall && is_acute_3_sided_needle(&nearby_normals, 10.0f64.to_radians().sin()) {
-        return true;
-    }
-    false
+    edge_len < 2.0 * min_wall && is_acute_3_sided_needle(&nearby_normals, 10.0f64.to_radians().sin())
 }
 
 struct BoundaryVertexStub {
@@ -3181,7 +3168,10 @@ struct BoundaryVertexStub {
     pos2: (f64, f64),
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal DFM geometry helper passing precomputed mesh adjacency tables"
+)]
 fn has_opposing_vert_or_ridge_face(
     mesh: &PolyMesh,
     patch_idx: usize,
@@ -3285,7 +3275,10 @@ fn has_opposing_vert_or_ridge_face(
     false
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal DFM geometry helper passing precomputed mesh adjacency tables"
+)]
 fn collect_patch_vertex_tip_samples(
     mesh: &PolyMesh,
     patch_idx: usize,
@@ -3812,9 +3805,9 @@ fn extract_slice_loops(mesh: &PolyMesh, z: f64) -> Vec<SliceLoop> {
         }
 
         if pts.len() >= 3
-            && (pts.last().unwrap().0 - pts[0].0).powi(2)
-                + (pts.last().unwrap().1 - pts[0].1).powi(2)
-                < 1e-6
+            && pts.last().is_some_and(|last| {
+                (last.0 - pts[0].0).powi(2) + (last.1 - pts[0].1).powi(2) < 1e-6
+            })
         {
             pts.pop();
         }

@@ -6,6 +6,7 @@
 //!   3. `tx`      — Copy-on-write snapshot control (`checkpoint`, `rollback`, `undo`, `reset`)
 //!   4. `export`  — Export `.glb`, `.step`, `.3mf`, `.stl`, `.obj`, `.svg`, `.blend` (via Blender bridge), or 4-view `.png`
 
+use forma_core::invariants::DisplayVolume;
 use forma_core::{Scene, SceneError};
 use forma_lang::{eval_script, spec_topic, Dialect, SPEC_PIPE};
 use serde_json::{json, Value};
@@ -97,7 +98,7 @@ fn tools_schema() -> Value {
                 "properties": {
                     "topic": {
                         "type": "string",
-                        "enum": ["deform", "curves", "uv", "remesh", "scene"],
+                        "enum": ["deform", "curves", "uv", "normals", "remesh", "scene"],
                         "description": "Spec topic."
                     },
                     "part": { "type": "string" },
@@ -288,12 +289,12 @@ fn export_single_path(
         let inv = scene.export(&path, part).map_err(|e| format!("ERR: {e}"))?;
         scene.mark_exported();
         let msg = format!(
-            "OK exported '{p}' V={} F={} WT={} NM={} vol={:.3}",
+            "OK exported '{p}' V={} F={} WT={} NM={} vol={}",
             inv.verts,
             inv.faces,
             if inv.watertight { "ok" } else { "BAD" },
             inv.non_manifold_edges,
-            inv.volume
+            DisplayVolume(inv.volume)
         );
         Ok((msg, None))
     }
@@ -602,14 +603,11 @@ fn main() {
             }
         };
 
-        let id = req.get("id").cloned();
-        let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
-
         // Notifications have no id -> no response
-        if id.is_none() {
+        let Some(id) = req.get("id").cloned() else {
             continue;
-        }
-        let id = id.unwrap();
+        };
+        let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
 
         let resp = match method {
             "initialize" => json!({
@@ -699,6 +697,25 @@ mod tests {
     }
 
     #[test]
+    fn normals_topic_is_advertised_and_served() {
+        let schema = tools_schema();
+        let tools = schema.as_array().unwrap();
+        let inspect = tools.iter().find(|t| t["name"] == "inspect").unwrap();
+        let topics = inspect["inputSchema"]["properties"]["topic"]["enum"]
+            .as_array()
+            .unwrap();
+        assert!(
+            topics.iter().any(|t| t == "normals"),
+            "inspect topic enum must advertise `normals`: {topics:?}"
+        );
+
+        let mut scene = Scene::new();
+        let served = handle_tool_call(&mut scene, "inspect", &json!({ "topic": "normals" }));
+        assert!(!served.is_error, "{}", served.text);
+        assert!(served.text.contains("Smooth Normals"), "{}", served.text);
+    }
+
+    #[test]
     fn schema_and_tool_parity() {
         let schema = tools_schema();
         let tools = schema.as_array().unwrap();
@@ -706,7 +723,7 @@ mod tests {
         let topic_prop = &inspect["inputSchema"]["properties"]["topic"];
         assert_eq!(
             topic_prop["enum"],
-            json!(["deform", "curves", "uv", "remesh", "scene"])
+            json!(["deform", "curves", "uv", "normals", "remesh", "scene"])
         );
         assert!(topic_prop["description"].as_str().is_some());
 
@@ -885,7 +902,7 @@ mod tests {
             &json!({ "code": "base = box(2,2,1)" }),
             &scene,
             &r2,
-            3.1415,
+            3.25,
         );
         let logged: Value =
             serde_json::from_str(std::fs::read_to_string(&log_file).unwrap().trim()).unwrap();
