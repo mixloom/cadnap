@@ -1,6 +1,7 @@
 //! Polyhedral B-Rep mesh with double-precision vertices, half-edge adjacency queries,
 //! persistent topological lineage, and semantic face tags.
 
+use crate::analytic::{AnalyticSurface, SurfaceRef};
 use crate::math::{Aabb, Vec3};
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
@@ -84,6 +85,8 @@ pub struct Face {
     pub mat_id: u16,
     #[serde(default)]
     pub uvs: Vec<[f32; 2]>,
+    #[serde(default)]
+    pub surface: Option<SurfaceRef>,
 }
 
 impl Face {
@@ -95,6 +98,7 @@ impl Face {
             op_id,
             mat_id: 0,
             uvs: Vec::new(),
+            surface: None,
         }
     }
 
@@ -143,6 +147,8 @@ pub struct PolyMesh {
     pub smooth_angle_deg: Option<f64>,
     #[serde(default)]
     pub weighted_normals: bool,
+    #[serde(default)]
+    pub surfaces: Vec<AnalyticSurface>,
     next_lineage: LineageId,
 }
 
@@ -164,7 +170,24 @@ impl PolyMesh {
             materials: Vec::new(),
             smooth_angle_deg: Some(DEFAULT_SMOOTH_ANGLE_DEG),
             weighted_normals: true,
+            surfaces: Vec::new(),
             next_lineage: 1,
+        }
+    }
+
+    /// Append an exact [`AnalyticSurface`] entry to this mesh's surface table and return its ID.
+    #[inline]
+    pub fn add_surface(&mut self, surf: AnalyticSurface) -> u32 {
+        let id = self.surfaces.len() as u32;
+        self.surfaces.push(surf);
+        id
+    }
+
+    /// Clear all analytic surface metadata (e.g. after nonlinear deformation or remeshing).
+    pub fn clear_surfaces(&mut self) {
+        self.surfaces.clear();
+        for f in &mut self.faces {
+            f.surface = None;
         }
     }
 
@@ -306,15 +329,40 @@ impl PolyMesh {
         idx
     }
 
-    /// Assign a PBR material to all faces (or only faces matching `tag_filter` if `Some`).
+    /// Assign a PBR material to faces matching `selector`.
+    pub fn assign_material_selector(
+        &mut self,
+        mat: Material,
+        selector: &crate::selector::FaceSelector,
+    ) {
+        let is_all = matches!(selector, crate::selector::FaceSelector::All);
+        if !is_all && self.materials.is_empty() {
+            self.materials.push(Material::default());
+        }
+        let selected = selector.select(self);
+        let id = self.add_material(mat);
+        for fi in selected {
+            self.faces[fi].mat_id = id;
+        }
+    }
+
+    /// Assign a PBR material to all faces, or only faces matching `tag_filter`
+    /// (parsed as a [`crate::selector::FaceSelector`] so semantic selectors like `"sides"`,
+    /// `"all"`, `"top"`, `"z>0"`, as well as arbitrary face tags, all work uniformly).
     pub fn assign_material(&mut self, mat: Material, tag_filter: Option<&str>) {
+        if let Some(filter) = tag_filter {
+            if let Ok(sel) = crate::selector::FaceSelector::parse_simple(filter) {
+                self.assign_material_selector(mat, &sel);
+                return;
+            }
+        }
         // Ensure slot 0 exists if we're assigning a subset of faces so untagged faces keep default
         if tag_filter.is_some() && self.materials.is_empty() {
             self.materials.push(Material::default());
         }
         let id = self.add_material(mat);
         for f in &mut self.faces {
-            if tag_filter.map_or(true, |t| f.has_tag(t)) {
+            if tag_filter.is_none_or(|t| f.has_tag(t)) {
                 f.mat_id = id;
             }
         }
@@ -408,7 +456,7 @@ impl PolyMesh {
         for i in 1..(fv.len() - 1) {
             let e1 = self.verts[fv[i]] - v0;
             let e2 = self.verts[fv[i + 1]] - v0;
-            area_vec = area_vec + e1.cross(e2);
+            area_vec += e1.cross(e2);
         }
         0.5 * area_vec.len()
     }
@@ -420,7 +468,7 @@ impl PolyMesh {
         }
         let mut sum = Vec3::ZERO;
         for &vi in fv {
-            sum = sum + self.verts[vi];
+            sum += self.verts[vi];
         }
         sum / (fv.len() as f64)
     }
@@ -516,8 +564,7 @@ impl PolyMesh {
                     continue;
                 }
                 let mut any_inside = false;
-                for j in 0..m {
-                    let vj = poly[j];
+                for &vj in &poly[..m] {
                     if vj == prev || vj == curr || vj == next {
                         continue;
                     }
@@ -554,6 +601,7 @@ impl PolyMesh {
         out.materials = self.materials.clone();
         out.smooth_angle_deg = self.smooth_angle_deg;
         out.weighted_normals = self.weighted_normals;
+        out.surfaces = self.surfaces.clone();
         out.next_lineage = self.next_lineage;
         for (fi, f) in self.faces.iter().enumerate() {
             let has_uvs = f.uvs.len() == f.verts.len();
@@ -564,6 +612,7 @@ impl PolyMesh {
                     nf.tags = f.tags.clone();
                     nf.mat_id = f.mat_id;
                     nf.uvs = vec![f.uvs[ca], f.uvs[cb], f.uvs[cc]];
+                    nf.surface = f.surface;
                     out.faces.push(nf);
                 }
             } else {
@@ -571,6 +620,7 @@ impl PolyMesh {
                     let mut nf = Face::new(SmallVec::from_slice(&tri), f.lineage, f.op_id);
                     nf.tags = f.tags.clone();
                     nf.mat_id = f.mat_id;
+                    nf.surface = f.surface;
                     out.faces.push(nf);
                 }
             }
@@ -580,7 +630,10 @@ impl PolyMesh {
 
     pub fn translate(&mut self, delta: Vec3) {
         for v in &mut self.verts {
-            *v = *v + delta;
+            *v += delta;
+        }
+        for s in &mut self.surfaces {
+            *s = s.translated(delta);
         }
     }
 
@@ -590,9 +643,36 @@ impl PolyMesh {
             v.y *= s.y;
             v.z *= s.z;
         }
-        // Flip winding if odd number of negative scale axes
+        if !self.surfaces.is_empty() {
+            let mut valid = Vec::with_capacity(self.surfaces.len());
+            for surf in &mut self.surfaces {
+                if let Some(next) = surf.scaled(s) {
+                    *surf = next;
+                    valid.push(true);
+                } else {
+                    valid.push(false);
+                }
+            }
+            if valid.iter().any(|&ok| !ok) {
+                for f in &mut self.faces {
+                    if let Some(sr) = f.surface {
+                        if !valid.get(sr.id as usize).copied().unwrap_or(false) {
+                            f.surface = None;
+                        }
+                    }
+                }
+            }
+        }
+        // Flip vertex winding if odd number of negative scale axes. Note: `AnalyticSurface::scaled`
+        // preserves outward canonical normals across reflections, so `SurfaceRef::same_sense` stays
+        // unchanged when reversing vertex order here.
         if s.x * s.y * s.z < 0.0 {
-            self.flip_winding();
+            for f in &mut self.faces {
+                f.verts.reverse();
+                if f.uvs.len() == f.verts.len() {
+                    f.uvs.reverse();
+                }
+            }
         }
     }
 
@@ -600,6 +680,9 @@ impl PolyMesh {
         let m = Vec3::euler_xyz_deg_matrix(rx, ry, rz);
         for v in &mut self.verts {
             *v = v.mul_mat3(&m);
+        }
+        for s in &mut self.surfaces {
+            *s = s.rotated_mat3(&m);
         }
     }
 
@@ -609,16 +692,20 @@ impl PolyMesh {
             if f.uvs.len() == f.verts.len() {
                 f.uvs.reverse();
             }
+            if let Some(sr) = f.surface {
+                f.surface = Some(sr.flipped());
+            }
         }
     }
 
     pub fn signed_volume(&self) -> f64 {
+        let origin = self.verts.first().copied().unwrap_or(Vec3::ZERO);
         let mut vol6 = 0.0;
         for fi in 0..self.faces.len() {
             for [a, b, c] in self.triangulate_face(fi) {
-                let va = self.verts[a];
-                let vb = self.verts[b];
-                let vc = self.verts[c];
+                let va = self.verts[a] - origin;
+                let vb = self.verts[b] - origin;
+                let vc = self.verts[c] - origin;
                 vol6 += va.dot(vb.cross(vc));
             }
         }
@@ -719,7 +806,7 @@ impl PolyMesh {
             let v0 = self.verts[f.verts[0]];
             let mut area2 = Vec3::ZERO;
             for k in 1..(f.verts.len() - 1) {
-                area2 = area2 + (self.verts[f.verts[k]] - v0).cross(self.verts[f.verts[k + 1]] - v0);
+                area2 += (self.verts[f.verts[k]] - v0).cross(self.verts[f.verts[k + 1]] - v0);
             }
             if area2.len_sq() > 1e-24 {
                 clean_faces.push(f);
@@ -754,10 +841,12 @@ impl PolyMesh {
         }
     }
 
-    /// Merge another mesh's geometry and materials into self (disjoint append, no boolean).
+    /// Merge another mesh's geometry, materials, and analytic surfaces into self (disjoint append, no boolean).
     pub fn append_mesh(&mut self, other: &PolyMesh) {
         let offset = self.verts.len();
         self.verts.extend_from_slice(&other.verts);
+        let surf_offset = self.surfaces.len() as u32;
+        self.surfaces.extend_from_slice(&other.surfaces);
         let default_other_mat = if other.materials.is_empty() && !self.materials.is_empty() && !other.faces.is_empty() {
             Some(self.add_material(Material::default()))
         } else {
@@ -780,6 +869,9 @@ impl PolyMesh {
                 nf.mat_id = mat_remap.get(nf.mat_id as usize).copied().unwrap_or(0);
             } else if let Some(def_id) = default_other_mat {
                 nf.mat_id = def_id;
+            }
+            if let Some(sr) = nf.surface {
+                nf.surface = Some(SurfaceRef::new(sr.id + surf_offset, sr.same_sense));
             }
             nf.lineage = self.alloc_lineage();
             self.faces.push(nf);

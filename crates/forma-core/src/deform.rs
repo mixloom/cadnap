@@ -3,6 +3,7 @@
 //! - Non-linear deformers: `deform_simple` (bend, twist, taper), `deform_curve`, `deform_lattice`
 //!   with automatic edge pre-subdivision so coarse primitives deform smoothly!
 
+use crate::analytic::SurfaceRef;
 use crate::math::Vec3;
 use crate::mesh::{edge_key, PolyMesh};
 use smallvec::{smallvec, SmallVec};
@@ -170,6 +171,28 @@ pub fn solidify_mesh(
     out.smooth_angle_deg = mesh.smooth_angle_deg;
     out.weighted_normals = mesh.weighted_normals;
 
+    // Precompute exact offset analytic surfaces for outer (`outer_fac`) and inner (`inner_fac`) shells.
+    let mut outer_surf_map: Vec<Option<u32>> = vec![None; mesh.surfaces.len()];
+    let mut inner_surf_map: Vec<Option<u32>> = vec![None; mesh.surfaces.len()];
+    let mut outer_surf_neg_map: Vec<Option<u32>> = vec![None; mesh.surfaces.len()];
+    let mut inner_surf_neg_map: Vec<Option<u32>> = vec![None; mesh.surfaces.len()];
+    if !mesh.surfaces.is_empty() {
+        for (idx, s) in mesh.surfaces.iter().enumerate() {
+            if let Some(os) = s.offset(thickness * outer_fac) {
+                outer_surf_map[idx] = Some(out.add_surface(os));
+            }
+            if let Some(is) = s.offset(thickness * inner_fac) {
+                inner_surf_map[idx] = Some(out.add_surface(is));
+            }
+            if let Some(os_n) = s.offset(-thickness * outer_fac) {
+                outer_surf_neg_map[idx] = Some(out.add_surface(os_n));
+            }
+            if let Some(is_n) = s.offset(-thickness * inner_fac) {
+                inner_surf_neg_map[idx] = Some(out.add_surface(is_n));
+            }
+        }
+    }
+
     let mut outer_map: Vec<Option<usize>> = vec![None; nv];
     let mut inner_map: Vec<Option<usize>> = vec![None; nv];
 
@@ -194,17 +217,37 @@ pub fn solidify_mesh(
         let mut ov: SmallVec<[usize; 4]> = SmallVec::with_capacity(k);
         let mut iv: SmallVec<[usize; 4]> = SmallVec::with_capacity(k);
         for &vi in &f.verts {
-            ov.push(outer_map[vi].unwrap());
-            iv.push(inner_map[vi].unwrap());
+            ov.push(outer_map[vi].expect("kept-face vertex mapped to outer shell"));
+            iv.push(inner_map[vi].expect("kept-face vertex mapped to inner shell"));
         }
         let ofi = out.add_face(ov, op_id, Some("outer"));
         out.faces[ofi].mat_id = f.mat_id;
         for t in &f.tags { out.faces[ofi].add_tag(t.clone()); }
+        if let Some(sr) = f.surface {
+            let oid = if sr.same_sense {
+                outer_surf_map.get(sr.id as usize).copied().flatten()
+            } else {
+                outer_surf_neg_map.get(sr.id as usize).copied().flatten()
+            };
+            if let Some(id) = oid {
+                out.faces[ofi].surface = Some(SurfaceRef::new(id, sr.same_sense));
+            }
+        }
 
         // Inner shell face (reversed winding)
         iv.reverse();
         let ifi = out.add_face(iv, op_id, Some("cavity"));
         out.faces[ifi].mat_id = f.mat_id;
+        if let Some(sr) = f.surface {
+            let iid = if sr.same_sense {
+                inner_surf_map.get(sr.id as usize).copied().flatten()
+            } else {
+                inner_surf_neg_map.get(sr.id as usize).copied().flatten()
+            };
+            if let Some(id) = iid {
+                out.faces[ifi].surface = Some(SurfaceRef::new(id, !sr.same_sense));
+            }
+        }
 
         // Guard against excessive thickness folding/inverting outer or inner offset faces
         let orig_n = mesh.face_normal(fi);
@@ -254,10 +297,10 @@ pub fn solidify_mesh(
     // Bridge every naked boundary half-edge (a -> b where (b -> a) is absent) with a rim quad
     for (&(a, b), &cnt) in &dir_count {
         if cnt == 1 && !dir_count.contains_key(&(b, a)) {
-            let oa = outer_map[a].unwrap();
-            let ob = outer_map[b].unwrap();
-            let ib = inner_map[b].unwrap();
-            let ia = inner_map[a].unwrap();
+            let oa = outer_map[a].expect("boundary vertex mapped to outer shell");
+            let ob = outer_map[b].expect("boundary vertex mapped to outer shell");
+            let ib = inner_map[b].expect("boundary vertex mapped to inner shell");
+            let ia = inner_map[a].expect("boundary vertex mapped to inner shell");
             // Outer face uses (oa -> ob), inner reversed face uses (ib -> ia), so rim uses (ob -> oa -> ia -> ib)
             out.add_face(smallvec![ob, oa, ia, ib], op_id, Some("rim"));
         }
@@ -542,8 +585,9 @@ fn clip_and_cap_wall_z(
         loops.push(loop_v);
     }
 
-    let mut outers: Vec<(Vec<(f64, f64)>, Vec<usize>, f64)> = Vec::new();
-    let mut holes: Vec<(Vec<(f64, f64)>, Vec<usize>)> = Vec::new();
+    type OuterLoop2d = (Vec<(f64, f64)>, Vec<usize>, f64);
+    let mut outers: Vec<OuterLoop2d> = Vec::new();
+    let mut holes: Vec<crate::curves::HoleLoop2d> = Vec::new();
     for lv in loops {
         let pts: Vec<(f64, f64)> = lv.iter().map(|&vi| proj2d(vi)).collect();
         if loop_self_intersects_2d(&pts) {
@@ -560,22 +604,22 @@ fn clip_and_cap_wall_z(
         return None;
     }
 
-    let mut assigned_holes: Vec<Vec<(Vec<(f64, f64)>, Vec<usize>)>> = vec![Vec::new(); outers.len()];
+    let mut assigned_holes: Vec<Vec<crate::curves::HoleLoop2d>> = vec![Vec::new(); outers.len()];
     for (h_pts, h_idx) in holes {
         let probe = h_pts[0];
         let mut best_outer: Option<(usize, f64)> = None;
         for (oi, (o_pts, _, o_area)) in outers.iter().enumerate() {
-            if crate::curves::pt_in_poly_2d(probe, o_pts) {
-                if best_outer.is_none_or(|(_, ba)| *o_area < ba) {
-                    best_outer = Some((oi, *o_area));
-                }
+            if crate::curves::pt_in_poly_2d(probe, o_pts)
+                && best_outer.is_none_or(|(_, ba)| *o_area < ba)
+            {
+                best_outer = Some((oi, *o_area));
             }
         }
         let oi = best_outer?.0;
         assigned_holes[oi].push((h_pts, h_idx));
     }
 
-    for ((o_pts, o_idx, _), o_holes) in outers.into_iter().zip(assigned_holes.into_iter()) {
+    for ((o_pts, o_idx, _), o_holes) in outers.into_iter().zip(assigned_holes) {
         let cap_tris = crate::curves::triangulate_polygon_with_holes_2d(&o_pts, &o_idx, &o_holes);
         if cap_tris.is_empty() {
             return None;
@@ -594,7 +638,10 @@ fn clip_and_cap_wall_z(
 /// meeting densely spaced side rings (where 1-to-1 vertex-miter offset folds the cap rim past
 /// the adjacent side ring). Offsets side faces along side-only pseudonormals and trims/caps the
 /// inner cavity at exact offset Z planes (`z_min + inward` / `z_max - inward`).
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal solidify cap-trimming helper taking precomputed shell offsets"
+)]
 fn solidify_trimmed_z_caps(
     mesh: &PolyMesh,
     keep_faces: &[usize],
@@ -802,6 +849,14 @@ fn solidify_trimmed_z_caps(
     Some(out)
 }
 
+/// x, y or z in either case, as mirror and align take it. Any other letter used to mean z.
+fn check_axis(axis: char) -> Result<(), String> {
+    match axis.to_ascii_lowercase() {
+        'x' | 'y' | 'z' => Ok(()),
+        _ => Err(format!("invalid deform axis '{axis}' (use x, y, z)")),
+    }
+}
+
 /// Non-linear Simple Deform modifiers (`bend`, `twist`, `taper`) matching Blender's SimpleDeform math.
 pub fn deform_simple(
     mesh: &PolyMesh,
@@ -812,6 +867,7 @@ pub fn deform_simple(
     subdivs: usize,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
+    check_axis(axis)?;
     if mesh.faces.is_empty() {
         return Err("deform: empty mesh".into());
     }
@@ -918,6 +974,7 @@ pub fn deform_curve(
     axis: char,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
+    check_axis(axis)?;
     if path.len() < 2 {
         return Err("deform_curve requires at least 2 path points".into());
     }

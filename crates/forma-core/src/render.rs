@@ -13,12 +13,14 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 
 thread_local! {
-    static RENDER_POOL: RefCell<Framebuffer> = RefCell::new(Framebuffer {
-        w: 0,
-        h: 0,
-        rgb: Vec::new(),
-        zbuf: Vec::new(),
-    });
+    static RENDER_POOL: RefCell<Framebuffer> = const {
+        RefCell::new(Framebuffer {
+            w: 0,
+            h: 0,
+            rgb: Vec::new(),
+            zbuf: Vec::new(),
+        })
+    };
 }
 
 struct Framebuffer {
@@ -169,6 +171,10 @@ impl Framebuffer {
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "hot software triangle rasterizer taking per-vertex positions, colors, and viewport"
+    )]
     fn raster_tri_gouraud(
         &mut self,
         p0: [f32; 3],
@@ -284,6 +290,10 @@ impl Framebuffer {
     }
 
     /// Alpha-blended Gouraud triangle rasterizer tested against opaque `zbuf` without writing depth.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "hot alpha-blended software triangle rasterizer taking per-vertex positions, colors, alpha, and viewport"
+    )]
     fn raster_tri_blend(
         &mut self,
         p0: [f32; 3],
@@ -511,6 +521,7 @@ fn project_view_bounds(verts: &[Vec3], cam: &OrthoCam) -> (f64, f64, f64, f64, f
 }
 
 type ViewSpec<'a> = (&'a str, OrthoCam, (i32, i32, i32, i32));
+
 
 fn render_views_to_png(
     mesh: &PolyMesh,
@@ -1010,8 +1021,16 @@ fn match_len_word(raw: &[u8], i: usize, dist: usize, max_len: usize) -> usize {
     let mut l = 3usize;
     if dist >= 8 {
         while l + 8 <= max_len {
-            let a = u64::from_ne_bytes(raw[i + l..i + l + 8].try_into().unwrap());
-            let b = u64::from_ne_bytes(raw[src + l..src + l + 8].try_into().unwrap());
+            let a = u64::from_ne_bytes(
+                raw[i + l..i + l + 8]
+                    .try_into()
+                    .expect("slice length is 8 bytes"),
+            );
+            let b = u64::from_ne_bytes(
+                raw[src + l..src + l + 8]
+                    .try_into()
+                    .expect("slice length is 8 bytes"),
+            );
             if a != b {
                 let diff = a ^ b;
                 #[cfg(target_endian = "little")]
@@ -1026,7 +1045,11 @@ fn match_len_word(raw: &[u8], i: usize, dist: usize, max_len: usize) -> usize {
         let b0 = raw[i];
         let pat = u64::from_ne_bytes([b0; 8]);
         while l + 8 <= max_len {
-            let a = u64::from_ne_bytes(raw[i + l..i + l + 8].try_into().unwrap());
+            let a = u64::from_ne_bytes(
+                raw[i + l..i + l + 8]
+                    .try_into()
+                    .expect("slice length is 8 bytes"),
+            );
             if a != pat {
                 let diff = a ^ pat;
                 #[cfg(target_endian = "little")]
@@ -1187,7 +1210,13 @@ fn encode_png_rgb(w: u32, h: u32, rgb: &[u8]) -> Vec<u8> {
             let b0 = cur_row[i];
             if b0 == 0 && i >= 1 && cur_row[i - 1] == 0 && i + 3 <= stride && cur_row[i + 1] == 0 && cur_row[i + 2] == 0 {
                 let mut end = i + 3;
-                while end + 8 <= stride && u64::from_ne_bytes(cur_row[end..end + 8].try_into().unwrap()) == 0 {
+                while end + 8 <= stride
+                    && u64::from_ne_bytes(
+                        cur_row[end..end + 8]
+                            .try_into()
+                            .expect("slice length is 8 bytes"),
+                    ) == 0
+                {
                     end += 8;
                 }
                 while end < stride && cur_row[end] == 0 {
@@ -1221,8 +1250,16 @@ fn encode_png_rgb(w: u32, h: u32, rgb: &[u8]) -> Vec<u8> {
                 if has_prev && prev_row[i] == b0 && prev_row[i + 1] == b1 && prev_row[i + 2] == b2 {
                     let mut l = 3usize;
                     while l + 8 <= max_len {
-                        let a = u64::from_ne_bytes(cur_row[i + l..i + l + 8].try_into().unwrap());
-                        let b = u64::from_ne_bytes(prev_row[i + l..i + l + 8].try_into().unwrap());
+                        let a = u64::from_ne_bytes(
+                            cur_row[i + l..i + l + 8]
+                                .try_into()
+                                .expect("slice length is 8 bytes"),
+                        );
+                        let b = u64::from_ne_bytes(
+                            prev_row[i + l..i + l + 8]
+                                .try_into()
+                                .expect("slice length is 8 bytes"),
+                        );
                         if a != b {
                             let diff = a ^ b;
                             #[cfg(target_endian = "little")]
@@ -1344,7 +1381,8 @@ pub fn render_blueprint_svg_string_with_unit(
 "##
     ));
 
-    let views: [(&str, OrthoCam, (f64, f64, f64, f64), Option<(f64, f64)>); 4] = [
+    type BlueprintView<'a> = (&'a str, OrthoCam, (f64, f64, f64, f64), Option<(f64, f64)>);
+    let views: [BlueprintView<'_>; 4] = [
         ("FRONT (X-Z)", OrthoCam::from_dir(Vec3::new(0.0, 1.0, 0.0), Vec3::Z), (20.0, 20.0, 580.0, 430.0), Some((sz.x, sz.z))),
         ("RIGHT (Y-Z)", OrthoCam::from_dir(Vec3::new(-1.0, 0.0, 0.0), Vec3::Z), (600.0, 20.0, 580.0, 430.0), Some((sz.y, sz.z))),
         ("TOP (X-Y)", OrthoCam::from_dir(Vec3::new(0.0, 0.0, -1.0), Vec3::Y), (20.0, 450.0, 580.0, 430.0), Some((sz.x, sz.y))),
@@ -1491,4 +1529,33 @@ fn crc32(tag: &[u8; 4], data: &[u8]) -> u32 {
         crc = CRC32_TABLE[((crc ^ b as u32) & 0xFF) as usize] ^ (crc >> 8);
     }
     !crc
+}
+
+#[cfg(test)]
+mod camera_tests {
+    use super::*;
+    use crate::primitives::make_box;
+
+    #[test]
+    fn iso_places_the_positive_x_marker_on_the_right() {
+        // Looking from (+X, -Y, +Z), +X projects to the right.
+        // Render unlike boxes so a horizontal reflection changes the result.
+        let mut mesh = make_box(1.0, 1.0, 1.0, 0);
+        let mut marker = make_box(0.3, 0.3, 0.3, 0);
+        for p in &mut marker.verts {
+            p.x += 3.0;
+        }
+        mesh.append_mesh(&marker);
+        render_view_png_bytes(&mesh, 256, "iso").unwrap();
+        RENDER_POOL.with(|pool| {
+            let fb = pool.borrow();
+            let mut count = [0; 2];
+            for (i, &depth) in fb.zbuf.iter().enumerate() {
+                if depth < 2.0 {
+                    count[(i % fb.w >= fb.w / 2) as usize] += 1;
+                }
+            }
+            assert!(count[1] > 100 && count[0] > 4 * count[1], "{count:?}");
+        });
+    }
 }

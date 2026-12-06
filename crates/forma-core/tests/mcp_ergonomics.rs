@@ -13,15 +13,15 @@ fn decode_png_rgb(png: &[u8]) -> (u32, u32, Vec<u8>) {
     let mut saw_iend = false;
 
     while pos + 12 <= png.len() {
-        let len = u32::from_be_bytes(png[pos..pos + 4].try_into().unwrap()) as usize;
+        let len = u32::from_be_bytes(png[pos..pos + 4].try_into().expect("4-byte chunk len")) as usize;
         let tag = &png[pos + 4..pos + 8];
         let data = &png[pos + 8..pos + 8 + len];
         pos += 12 + len;
         match tag {
             b"IHDR" => {
                 assert_eq!(len, 13);
-                width = u32::from_be_bytes(data[0..4].try_into().unwrap());
-                height = u32::from_be_bytes(data[4..8].try_into().unwrap());
+                width = u32::from_be_bytes(data[0..4].try_into().expect("4-byte width"));
+                height = u32::from_be_bytes(data[4..8].try_into().expect("4-byte height"));
                 assert_eq!(data[8], 8, "expected 8-bit depth");
                 assert_eq!(data[9], 2, "expected truecolor RGB");
             }
@@ -154,8 +154,10 @@ fn decode_png_rgb(png: &[u8]) -> (u32, u32, Vec<u8>) {
 
 fn make_two_colored_parts_scene() -> Scene {
     let mut scene = Scene::new();
-    scene.add_box("part_red", 2.0, 2.0, 2.0, Vec3::new(-3.0, 0.0, 0.0)).unwrap();
-    let mut red_mesh = (**scene.get_part("part_red").unwrap()).clone();
+    scene
+        .add_box("part_red", 2.0, 2.0, 2.0, Vec3::new(-3.0, 0.0, 0.0))
+        .expect("add part_red");
+    let mut red_mesh = (**scene.get_part("part_red").expect("get part_red")).clone();
     red_mesh.assign_material(
         Material {
             name: "red".into(),
@@ -166,10 +168,12 @@ fn make_two_colored_parts_scene() -> Scene {
         },
         None,
     );
-    scene.set_part("part_red", red_mesh).unwrap();
+    scene.set_part("part_red", red_mesh).expect("set part_red");
 
-    scene.add_box("part_green", 2.0, 2.0, 2.0, Vec3::new(3.0, 0.0, 0.0)).unwrap();
-    let mut green_mesh = (**scene.get_part("part_green").unwrap()).clone();
+    scene
+        .add_box("part_green", 2.0, 2.0, 2.0, Vec3::new(3.0, 0.0, 0.0))
+        .expect("add part_green");
+    let mut green_mesh = (**scene.get_part("part_green").expect("get part_green")).clone();
     green_mesh.assign_material(
         Material {
             name: "green".into(),
@@ -180,7 +184,9 @@ fn make_two_colored_parts_scene() -> Scene {
         },
         None,
     );
-    scene.set_part("part_green", green_mesh).unwrap();
+    scene
+        .set_part("part_green", green_mesh)
+        .expect("set part_green");
     scene
 }
 
@@ -392,4 +398,51 @@ fn scene_revision_staleness_and_view_bytes_helpers() {
         assert_eq!((sw, sh), (128, 128));
     }
     assert!(scene.render_preview_view_bytes(Some("a"), 128, "invalid_view").is_err());
+}
+
+#[test]
+fn observations_keep_small_nonzero_volumes_visible() {
+    let mut scene = Scene::new();
+    let empty = scene.invariants_map();
+    scene.add_box("part", 0.012, 0.010, 0.008, Vec3::ZERO).unwrap();
+    let obs = scene.observe(0.0, Some(&empty));
+    assert!(scene.observe_part("part").unwrap().contains("vol=9.60e-7 "));
+    assert_eq!(obs.diff, "+part (vol=9.60e-7)");
+
+    let small = scene.invariants_map();
+    scene.add_box("part", 0.02, 0.1, 0.1, Vec3::ZERO).unwrap();
+    let larger = scene.invariants_map();
+    assert_eq!(
+        scene.observe(0.0, Some(&small)).diff,
+        "part: vol +1.99e-4 -> 2.00e-4 | F +0"
+    );
+    scene.add_box("part", 0.012, 0.010, 0.008, Vec3::ZERO).unwrap();
+    assert_eq!(
+        scene.observe(0.0, Some(&larger)).diff,
+        "part: vol -1.99e-4 -> 9.60e-7 | F +0"
+    );
+
+    scene.add_box("part", 1.0, 1.0, 1.0, Vec3::ZERO).unwrap();
+    assert!(scene.observe_part("part").unwrap().contains("vol=1.000 "));
+}
+
+#[test]
+fn volume_diffs_use_the_part_scale() {
+    let mut scene = Scene::new();
+    scene.add_box("part", 0.1, 0.1, 0.15, Vec3::ZERO).unwrap();
+    assert!(scene.observe_part("part").unwrap().contains("vol=0.00150 "));
+
+    let prev = scene.invariants_map();
+    scene.add_box("part", 0.1, 0.1, 0.145, Vec3::ZERO).unwrap();
+    let diff = scene.observe(0.0, Some(&prev)).diff;
+    assert_eq!(diff, "part: vol -5.00e-5 -> 0.00145 | F +0");
+
+    scene.add_box("part", 300.0, 200.0, 100.0, Vec3::ZERO).unwrap();
+    let mut prev = scene.invariants_map();
+    let part = prev.get_mut("part").unwrap();
+    part.volume -= 9.31e-10;
+    assert!(scene.observe(0.0, Some(&prev)).diff.is_empty());
+    prev.get_mut("part").unwrap().faces -= 1;
+    let diff = scene.observe(0.0, Some(&prev)).diff;
+    assert_eq!(diff, "part: vol +0.000 -> 6000000.000 | F +1");
 }

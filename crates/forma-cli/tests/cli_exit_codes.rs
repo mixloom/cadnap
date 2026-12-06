@@ -13,10 +13,10 @@ fn run_forma(args: &[&str], stdin_data: &str) -> (i32, String, String) {
     child
         .stdin
         .as_mut()
-        .unwrap()
+        .expect("stdin piped")
         .write_all(stdin_data.as_bytes())
-        .unwrap();
-    let out = child.wait_with_output().unwrap();
+        .expect("write stdin to forma");
+    let out = child.wait_with_output().expect("wait for forma process");
     let code = out.status.code().unwrap_or(-1);
     (
         code,
@@ -56,4 +56,59 @@ fn issue_84_strict_invariant_failure_exits_with_code_3() {
     let (code_ok, stdout_ok, _) = run_forma(&["eval", "--strict", "-"], "a = box(1,1,1)\n");
     assert_eq!(code_ok, 0);
     assert!(stdout_ok.contains("WT=ok"));
+}
+
+#[test]
+fn output_write_errors_preserve_earlier_files_and_use_the_requested_format() {
+    let dir = std::env::temp_dir().join(format!("forma_output_errors_{}", std::process::id()));
+    std::fs::create_dir(&dir).expect("create test directory");
+    let glb = dir.join("part.glb");
+    let png = dir.join("preview.png");
+    let missing = dir.join("missing");
+    let src = "part=box(1,1,1)\n";
+
+    for (flag, file, message, scene) in [
+        ("--out", "part.glb", "export failed", false),
+        ("--out", "scene.glb", "scene export failed", true),
+        ("--render", "preview.png", "render failed", false),
+        ("--draw", "drawing.svg", "draw failed", true),
+    ] {
+        let dest = missing.join(file);
+        for json in [false, true] {
+            let mut args = vec!["eval", "--size", "128"];
+            if json {
+                args.push("--json");
+            }
+            if scene {
+                args.push("--scene");
+            }
+            if flag != "--out" {
+                args.extend(["--out", glb.to_str().expect("GLB path")]);
+            }
+            if flag == "--draw" {
+                args.extend(["--render", png.to_str().expect("PNG path")]);
+            }
+            args.extend([flag, dest.to_str().expect("output path"), "-"]);
+            let (code, stdout, stderr) = run_forma(&args, src);
+            assert_eq!(code, 1);
+            if json {
+                let value: serde_json::Value = serde_json::from_str(&stdout).expect("one JSON object");
+                assert_eq!(value["ok"], false);
+                assert!(value["error"].as_str().expect("error string").starts_with(message));
+                assert!(stderr.is_empty(), "{stderr}");
+            } else {
+                assert!(stdout.is_empty(), "{stdout}");
+                assert!(stderr.starts_with(&format!("ERR: {message}:")), "{stderr}");
+            }
+            if flag != "--out" {
+                assert!(std::fs::read(&glb).expect("earlier GLB").starts_with(b"glTF"));
+                std::fs::remove_file(&glb).expect("reset GLB fixture");
+            }
+            if flag == "--draw" {
+                assert!(std::fs::read(&png).expect("earlier PNG").starts_with(b"\x89PNG"));
+                std::fs::remove_file(&png).expect("reset PNG fixture");
+            }
+        }
+    }
+    std::fs::remove_dir(dir).expect("remove empty test directory");
 }
