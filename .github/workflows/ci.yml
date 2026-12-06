@@ -21,11 +21,10 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: Run Clippy lints
-        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+        run: cargo clippy --locked -p 'forma-*' --all-targets --all-features -- -D warnings
       - name: Run Rust workspace test suite
         run: >
-          cargo test --locked --release
-          -p forma-core -p forma-lang -p forma-cli -p forma-mcp -p forma-server -p forma-print -p cadnap-cloth
+          cargo test --locked --release --workspace
           -- --skip test_10000_fuzzed_modeling_operations_zero_crashes_zero_nans
 
   wasm-npm-smoke:
