@@ -1,11 +1,11 @@
-//! cadnap-solid: the generic solid ops forma-core lacks, on its closed `PolyMesh`: read one from
+//! cadnap-solid: the generic solid ops sculta-core lacks, on its closed `PolyMesh`: read one from
 //! triangles, move it by a 4x4 matrix, cut its faces along planes so each piece of a face lies on
 //! one side of every plane (to give the pieces different finishes), its section at a height as
-//! segments, and its connected pieces. `cadnap-wasm` exports them with forma-core's own (prism,
+//! segments, and its connected pieces. `cadnap-wasm` exports them with sculta-core's own (prism,
 //! box, booleans, volume, bounds) as one `Solid`.
 
-use forma_core::math::Vec3;
-use forma_core::PolyMesh;
+use sculta_core::math::Vec3;
+use sculta_core::PolyMesh;
 
 /// Where the plane `z` crosses `mesh`'s faces: one segment `[x0, y0, x1, y1]` per face it crosses,
 /// a corner on the plane counted above it (so a face lying in the plane gives none).
@@ -154,7 +154,7 @@ pub fn split(mesh: &PolyMesh, n: Vec3, d: f64) -> PolyMesh {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use forma_core::primitives::make_box;
+    use sculta_core::primitives::make_box;
 
     #[test]
     fn split_keeps_the_solid_and_cuts_every_face_at_the_plane() {

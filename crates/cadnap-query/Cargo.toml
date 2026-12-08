@@ -6,4 +6,4 @@ license.workspace = true
 description = "Geometry queries over many closed meshes on the cadnap kernel"
 
 [dependencies]
-forma-core = { path = "../forma-core" }
+sculta-core = { path = "../sculta-core" }

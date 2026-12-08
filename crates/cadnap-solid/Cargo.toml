@@ -3,7 +3,7 @@ name = "cadnap-solid"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Generic solid ops on forma-core meshes: read from triangles, move by a matrix, cut faces along planes"
+description = "Generic solid ops on sculta-core meshes: read from triangles, move by a matrix, cut faces along planes"
 
 [dependencies]
-forma-core = { path = "../forma-core" }
+sculta-core = { path = "../sculta-core" }

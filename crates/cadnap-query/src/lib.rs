@@ -1,17 +1,17 @@
-//! Geometry queries over many closed meshes on the cadnap kernel (forma-core).
+//! Geometry queries over many closed meshes on the cadnap kernel (sculta-core).
 //!
 //! The volume two bodies share at given rigid poses and its box, their contact area (how much
 //! surface they lose when unioned), whether they come within a distance, and a body's volume and
 //! centroid. A body is one or
 //! more closed solids of triangles; solids of one body may overlap each other, so every pairwise
 //! measure is summed over the two bodies' solids. Touching is not overlap: faces that lie on each
-//! other enclose no volume (`forma_core::boolean::contact`).
+//! other enclose no volume (`sculta_core::boolean::contact`).
 //! Built to WebAssembly by `cadnap-wasm`.
 
-use forma_core::boolean::contact;
-use forma_core::math::{Aabb, Vec3};
-use forma_core::spatial::clearance;
-use forma_core::PolyMesh;
+use sculta_core::boolean::contact;
+use sculta_core::math::{Aabb, Vec3};
+use sculta_core::spatial::clearance;
+use sculta_core::PolyMesh;
 
 /// A body: its closed solids, each with its box.
 pub struct Body(Vec<(PolyMesh, Aabb)>);

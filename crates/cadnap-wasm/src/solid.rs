@@ -1,12 +1,12 @@
-//! One closed solid (forma-core's `PolyMesh`): made, moved, combined, bevelled and measured by
-//! forma-core and `cadnap_solid`, checked closed, its faces cut along planes, its triangles handed
+//! One closed solid (sculta-core's `PolyMesh`): made, moved, combined, bevelled and measured by
+//! sculta-core and `cadnap_solid`, checked closed, its faces cut along planes, its triangles handed
 //! back (bare, or one vertex per face corner with normals).
 
-use forma_core::boolean::{boolean_op, BoolOp};
-use forma_core::math::Vec3;
-use forma_core::ops::bevel_edges;
-use forma_core::primitives::{make_box, make_cone, make_extrude_2d};
-use forma_core::{EdgeSelector, MeshInvariants, PolyMesh};
+use sculta_core::boolean::{boolean_op, BoolOp};
+use sculta_core::math::Vec3;
+use sculta_core::ops::bevel_edges;
+use sculta_core::primitives::{make_box, make_cone, make_extrude_2d};
+use sculta_core::{EdgeSelector, MeshInvariants, PolyMesh};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
