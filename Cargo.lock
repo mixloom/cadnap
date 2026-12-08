@@ -10,33 +10,33 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
 name = "cadnap-cloth"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "libm",
 ]
 
 [[package]]
 name = "cadnap-query"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
- "forma-core",
+ "sculta-core",
 ]
 
 [[package]]
 name = "cadnap-solid"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
- "forma-core",
+ "sculta-core",
 ]
 
 [[package]]
 name = "cadnap-wasm"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "cadnap-cloth",
  "cadnap-query",
  "cadnap-solid",
- "forma-core",
+ "sculta-core",
  "wasm-bindgen",
 ]
 
@@ -45,82 +45,6 @@ name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
-
-[[package]]
-name = "forma-cad"
-version = "0.1.0"
-dependencies = [
- "forma-core",
- "forma-lang",
- "serde",
- "serde_json",
- "smallvec",
- "thiserror",
-]
-
-[[package]]
-name = "forma-cli"
-version = "0.4.5"
-dependencies = [
- "forma-core",
- "forma-lang",
- "serde_json",
-]
-
-[[package]]
-name = "forma-core"
-version = "0.4.5"
-dependencies = [
- "serde",
- "serde_json",
- "smallvec",
- "thiserror",
-]
-
-[[package]]
-name = "forma-lang"
-version = "0.4.5"
-dependencies = [
- "forma-core",
-]
-
-[[package]]
-name = "forma-mcp"
-version = "0.4.5"
-dependencies = [
- "forma-core",
- "forma-lang",
- "serde_json",
-]
-
-[[package]]
-name = "forma-print"
-version = "0.4.2"
-dependencies = [
- "forma-core",
- "forma-lang",
- "serde",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
-name = "forma-server"
-version = "0.4.5"
-dependencies = [
- "forma-core",
- "forma-lang",
- "serde_json",
-]
-
-[[package]]
-name = "forma-wasm"
-version = "0.4.5"
-dependencies = [
- "forma-core",
- "forma-lang",
- "serde_json",
-]
 
 [[package]]
 name = "itoa"
@@ -169,6 +93,83 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "sculta-cad"
+version = "0.1.0"
+dependencies = [
+ "sculta-core",
+ "sculta-lang",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "thiserror",
+]
+
+[[package]]
+name = "sculta-cli"
+version = "0.4.6"
+dependencies = [
+ "sculta-core",
+ "sculta-lang",
+ "serde_json",
+]
+
+[[package]]
+name = "sculta-core"
+version = "0.4.6"
+dependencies = [
+ "serde",
+ "serde_json",
+ "smallvec",
+ "thiserror",
+]
+
+[[package]]
+name = "sculta-lang"
+version = "0.4.6"
+dependencies = [
+ "sculta-core",
+ "serde_json",
+]
+
+[[package]]
+name = "sculta-mcp"
+version = "0.4.6"
+dependencies = [
+ "sculta-core",
+ "sculta-lang",
+ "serde_json",
+]
+
+[[package]]
+name = "sculta-print"
+version = "0.4.2"
+dependencies = [
+ "sculta-core",
+ "sculta-lang",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "sculta-server"
+version = "0.4.6"
+dependencies = [
+ "sculta-core",
+ "sculta-lang",
+ "serde_json",
+]
+
+[[package]]
+name = "sculta-wasm"
+version = "0.4.6"
+dependencies = [
+ "sculta-core",
+ "sculta-lang",
+ "serde_json",
+]
 
 [[package]]
 name = "serde"
