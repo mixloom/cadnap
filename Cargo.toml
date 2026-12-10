@@ -54,11 +54,18 @@ wildcard_imports = "warn"
 dbg_macro = "warn"
 todo = "warn"
 
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
 [profile.wasm-release]
 inherits = "release"
 opt-level = "z"
 lto = true
 codegen-units = 1
+panic = "abort"
 strip = true
 
 # The cloth solver is compute-bound: optimised for speed, the rest of the module for size.
