@@ -10,28 +10,28 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
 name = "cadnap-cloth"
-version = "0.4.6"
+version = "0.4.8-dev"
 dependencies = [
  "libm",
 ]
 
 [[package]]
 name = "cadnap-query"
-version = "0.4.6"
+version = "0.4.8-dev"
 dependencies = [
  "sculta-core",
 ]
 
 [[package]]
 name = "cadnap-solid"
-version = "0.4.6"
+version = "0.4.8-dev"
 dependencies = [
  "sculta-core",
 ]
 
 [[package]]
 name = "cadnap-wasm"
-version = "0.4.6"
+version = "0.4.8-dev"
 dependencies = [
  "cadnap-cloth",
  "cadnap-query",
@@ -108,7 +108,7 @@ dependencies = [
 
 [[package]]
 name = "sculta-cli"
-version = "0.4.6"
+version = "0.4.8-dev"
 dependencies = [
  "sculta-core",
  "sculta-lang",
@@ -117,7 +117,7 @@ dependencies = [
 
 [[package]]
 name = "sculta-core"
-version = "0.4.6"
+version = "0.4.8-dev"
 dependencies = [
  "serde",
  "serde_json",
@@ -127,7 +127,7 @@ dependencies = [
 
 [[package]]
 name = "sculta-lang"
-version = "0.4.6"
+version = "0.4.8-dev"
 dependencies = [
  "sculta-core",
  "serde_json",
@@ -135,7 +135,7 @@ dependencies = [
 
 [[package]]
 name = "sculta-mcp"
-version = "0.4.6"
+version = "0.4.8-dev"
 dependencies = [
  "sculta-core",
  "sculta-lang",
@@ -155,7 +155,7 @@ dependencies = [
 
 [[package]]
 name = "sculta-server"
-version = "0.4.6"
+version = "0.4.8-dev"
 dependencies = [
  "sculta-core",
  "sculta-lang",
@@ -164,7 +164,7 @@ dependencies = [
 
 [[package]]
 name = "sculta-wasm"
-version = "0.4.6"
+version = "0.4.8-dev"
 dependencies = [
  "sculta-core",
  "sculta-lang",
