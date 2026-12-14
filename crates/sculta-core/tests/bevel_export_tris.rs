@@ -8,7 +8,7 @@ use sculta_core::export::export_mesh_bytes;
 use sculta_core::invariants::MeshInvariants;
 use sculta_core::math::Vec3;
 use sculta_core::mesh::PolyMesh;
-use sculta_core::ops::bevel_edges;
+use sculta_core::ops::{bevel_edges, bevel_edges_with_warning};
 use sculta_core::primitives::{make_box, make_cylinder};
 use sculta_core::selector::EdgeSelector;
 
@@ -101,7 +101,8 @@ fn bevelled_props_export_the_in_memory_triangle_count() {
                 continue;
             }
             for segs in 1..=3 {
-                let mesh = bevel_edges(prop, sel, 0.05, segs, 10)
+                // Some edges need a narrower bevel. Compare the fitted mesh with its exports.
+                let (mesh, _) = bevel_edges_with_warning(prop, sel, 0.05, segs, 10)
                     .unwrap_or_else(|err| panic!("{pname} {sname} segs={segs}: {err}"));
                 let inv = MeshInvariants::compute(&mesh);
                 assert!(

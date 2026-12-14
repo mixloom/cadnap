@@ -24,13 +24,12 @@ fn emitted_codes() -> Vec<&'static str> {
 }
 
 fn documented_codes() -> Vec<&'static str> {
-    let section = CLI_DOC
-        .split("\n## Lint codes\n")
-        .nth(1)
+    let mut lines = CLI_DOC.lines();
+    lines
+        .find(|line| *line == "## Lint codes")
         .expect("a `## Lint codes` section in docs/reference/cli.md");
-    let section = section.split("\n## ").next().unwrap_or(section);
-    let mut codes: Vec<&str> = section
-        .lines()
+    let mut codes: Vec<&str> = lines
+        .take_while(|line| !line.starts_with("## "))
         .filter_map(|line| line.strip_prefix("| `"))
         .filter_map(|rest| rest.split('`').next())
         .collect();
