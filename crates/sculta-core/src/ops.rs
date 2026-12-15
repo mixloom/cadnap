@@ -326,9 +326,32 @@ pub fn bevel_edges(
     segments: usize,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
+    strict_bevel(mesh, sel, None, width, segments, op_id)
+}
+
+/// Bevel a subset of the selector's sorted edges. One byte per edge, nonzero to keep.
+pub fn bevel_edges_masked(
+    mesh: &PolyMesh,
+    sel: &EdgeSelector,
+    mask: &[u8],
+    width: f64,
+    segments: usize,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    strict_bevel(mesh, sel, Some(mask), width, segments, op_id)
+}
+
+fn strict_bevel(
+    mesh: &PolyMesh,
+    sel: &EdgeSelector,
+    mask: Option<&[u8]>,
+    width: f64,
+    segments: usize,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
     // A width the edges cannot take fails here: a silently narrower bevel is not what was asked,
     // and on a concave outline it can fold the solid into itself.
-    let (out, _, fits) = bevel_edges_fitted(mesh, sel, width, segments, op_id)?;
+    let (out, _, fits) = bevel_edges_fitted(mesh, sel, mask, width, segments, op_id)?;
     match fits {
         Some(most) => Err(format!(
             "bevel: width {width} is too wide for these edges; at most {most:.4} fits (keep a bevel well under half the thinnest face it cuts into)"
@@ -346,13 +369,14 @@ pub fn bevel_edges_with_warning(
     segments: usize,
     op_id: u32,
 ) -> Result<(PolyMesh, Option<String>), String> {
-    bevel_edges_fitted(mesh, sel, width, segments, op_id).map(|(m, w, _)| (m, w))
+    bevel_edges_fitted(mesh, sel, None, width, segments, op_id).map(|(m, w, _)| (m, w))
 }
 
 /// The bevel, its warning, and the widest width that fits when `width` had to be clamped to it.
 fn bevel_edges_fitted(
     mesh: &PolyMesh,
     sel: &EdgeSelector,
+    mask: Option<&[u8]>,
     width: f64,
     segments: usize,
     op_id: u32,
@@ -360,7 +384,7 @@ fn bevel_edges_fitted(
     if !width.is_finite() || width <= 0.0 {
         return Err(format!("bevel: width must be finite and > 0 (got {width})"));
     }
-    let (out, warning, fitted) = bevel_edges_unchecked(mesh, sel, width, segments, op_id)?;
+    let (out, warning, fitted) = bevel_edges_unchecked(mesh, sel, mask, width, segments, op_id)?;
     // Never trade a closed solid for an open or non-manifold one. When the edges leave
     // almost no room (the width collapses to ~0), the chamfer can tear the surface instead.
     let before = crate::invariants::MeshInvariants::compute(mesh);
@@ -409,13 +433,11 @@ fn bevel_edges_fitted(
 fn bevel_edges_unchecked(
     mesh: &PolyMesh,
     sel: &EdgeSelector,
+    mask: Option<&[u8]>,
     width: f64,
     segments: usize,
     op_id: u32,
 ) -> Result<(PolyMesh, Option<String>, Option<f64>), String> {
-    if width <= 1e-7 {
-        return Ok((mesh.clone(), None, None));
-    }
     let mut warnings: Vec<String> = Vec::new();
     let clamped_segs = segments.clamp(1, 8);
     if segments != clamped_segs {
@@ -424,7 +446,21 @@ fn bevel_edges_unchecked(
         ));
     }
     let segments = clamped_segs;
-    let edges = sel.select(mesh);
+    let mut edges = sel.select(mesh);
+    let full = edges.len();
+    if let Some(mask) = mask {
+        if mask.len() != full {
+            return Err(format!(
+                "bevel: expected {full} mask entries, got {}",
+                mask.len()
+            ));
+        }
+        let mut keep = mask.iter();
+        edges.retain(|_| keep.next() != Some(&0));
+    }
+    if width <= 1e-7 {
+        return Ok((mesh.clone(), None, None));
+    }
     if edges.is_empty() {
         return Err("bevel: edge selector matched 0 edges".into());
     }
@@ -438,7 +474,7 @@ fn bevel_edges_unchecked(
     };
 
     // Specialized exact path 1: Vertical edges of a Z-prism/box (with or without holes)
-    if matches!(sel, EdgeSelector::Vertical) {
+    if edges.len() == full && matches!(sel, EdgeSelector::Vertical) {
         if let Some((filleted, clamped_w)) = try_bevel_vertical_prism(mesh, width, segments, op_id)
         {
             if let Some(w_used) = clamped_w {
@@ -451,10 +487,12 @@ fn bevel_edges_unchecked(
     }
 
     // Specialized exact path 2: TopRim / BottomRim / OuterRim on a Z-prism/box/cylinder
-    if matches!(
-        sel,
-        EdgeSelector::TopRim | EdgeSelector::BottomRim | EdgeSelector::OuterRim
-    ) {
+    if edges.len() == full
+        && matches!(
+            sel,
+            EdgeSelector::TopRim | EdgeSelector::BottomRim | EdgeSelector::OuterRim
+        )
+    {
         let do_top = matches!(sel, EdgeSelector::TopRim | EdgeSelector::OuterRim);
         let do_bot = matches!(sel, EdgeSelector::BottomRim | EdgeSelector::OuterRim);
         if let Some((mut beveled, clamped_w)) =
