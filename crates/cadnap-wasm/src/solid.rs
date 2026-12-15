@@ -4,7 +4,7 @@
 
 use sculta_core::boolean::{boolean_op, BoolOp};
 use sculta_core::math::Vec3;
-use sculta_core::ops::bevel_edges;
+use sculta_core::ops::{bevel_edges, bevel_edges_masked};
 use sculta_core::primitives::{make_box, make_cone, make_extrude_2d};
 use sculta_core::{EdgeSelector, MeshInvariants, PolyMesh};
 use wasm_bindgen::prelude::*;
@@ -12,6 +12,9 @@ use wasm_bindgen::prelude::*;
 #[wasm_bindgen]
 #[derive(Clone)]
 pub struct Solid(PolyMesh);
+
+// Ignore coplanar seams introduced by triangulation and boolean cuts.
+const CREASES: EdgeSelector = EdgeSelector::Sharp { min_deg: 0.001 };
 
 /// A solid's triangles, one vertex per face corner (`Solid::corners`): x, y, z positions and
 /// normals per vertex, three vertex indices per triangle.
@@ -167,6 +170,26 @@ impl Solid {
             }
         }
         out
+    }
+
+    /// Non-flat edges in mask order, two xyz endpoints per edge.
+    #[wasm_bindgen(js_name = bevelEdges)]
+    pub fn bevel_edges(&self) -> Vec<f64> {
+        let edges = CREASES.select(&self.0);
+        let mut out = Vec::with_capacity(edges.len() * 6);
+        for (a, b) in edges {
+            out.extend(self.0.verts[a].to_array());
+            out.extend(self.0.verts[b].to_array());
+        }
+        out
+    }
+
+    /// One byte per edge from bevelEdges on this solid.
+    #[wasm_bindgen(js_name = bevelSelected)]
+    pub fn bevel_selected(&self, mask: &[u8], width: f64, segments: u32) -> Result<Solid, JsError> {
+        bevel_edges_masked(&self.0, &CREASES, mask, width, segments as usize, 0)
+            .map(Solid)
+            .map_err(err)
     }
 
     /// Its triangles, wound outward: nine numbers each (three corners, x, y, z).
