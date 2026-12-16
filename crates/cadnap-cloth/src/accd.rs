@@ -244,44 +244,6 @@ fn helper<const C: usize, const SPLIT: usize>(
     (lower_t, false)
 }
 
-/// ppf's conservative "cannot meet within max_t" test.
-fn far_pair(a0: &[V3], a1: &[V3], b0: &[V3], b1: &[V3], reach: f32, max_t: f32) -> bool {
-    let (mut sep, mut extent, mut disp, mut magnitude) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-    for k in 0..3 {
-        let (mut lo, mut hi) = (f32::MAX, -f32::MAX);
-        let (mut emin, mut emax) = (0.0f32, 0.0f32);
-        for a in a0 {
-            for b in b0 {
-                let d = b[k] - a[k];
-                lo = lo.min(d);
-                hi = hi.max(d);
-            }
-        }
-        sep = sep.max(lo.max(-hi));
-        let o = a0[0][k];
-        for (p0, p1) in a0.iter().zip(a1).chain(b0.iter().zip(b1)) {
-            let p = p0[k] - o;
-            let q = p1[k] - o;
-            let m = p1[k] - p0[k];
-            emin = emin.min(p.min(q));
-            emax = emax.max(p.max(q));
-            disp = disp.max(m.max(-m));
-            magnitude = magnitude.max(p0[k].max(-p0[k]).max(p1[k].max(-p1[k])));
-        }
-        extent = extent.max(emax - emin);
-    }
-    let mut u2 = 0.0f32;
-    for (p0, p1) in a0.iter().zip(a1) {
-        for (q0, q1) in b0.iter().zip(b1) {
-            let r = (*p1 - *p0) - (*q1 - *q0);
-            u2 = u2.max(r.sq());
-        }
-    }
-    let u = u2.sqrt();
-    let span = extent + 2.0 * max_t * disp + magnitude;
-    max_t <= 4.0 && sep > (reach + max_t * u) * 1.0625 + span * 6.103_515_625e-5
-}
-
 /// One sweep of `C` moving points split into two sides at `SPLIT`.
 #[allow(clippy::too_many_arguments)]
 fn advance<const C: usize, const SPLIT: usize>(
@@ -294,17 +256,6 @@ fn advance<const C: usize, const SPLIT: usize>(
     cap: f32,
     eps: f32,
 ) -> (f32, bool) {
-    let reach = offset + 0.5 * (2.0 * eps).max(park_floor(ghat));
-    if far_pair(
-        &start[..SPLIT],
-        &end[..SPLIT],
-        &start[SPLIT..],
-        &end[SPLIT..],
-        reach,
-        max_t,
-    ) {
-        return (max_t, false);
-    }
     let mut x0 = start;
     let mut dx: [V3; C] = std::array::from_fn(|k| end[k] - start[k]);
     centerize(&mut x0);
