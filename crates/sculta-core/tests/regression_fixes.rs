@@ -827,7 +827,7 @@ fn test_concave_loft_alignment_hollow_loft_and_3d_sheet() {
         (1.0, c_profile(0.35, -0.2, 0.9, 5)),
         (2.0, c_profile(0.7, -0.4, 0.8, 9)),
     ];
-    let solid_c = make_loft_ext(&secs, 48, 0.0, true, 1).expect("concave solid loft");
+    let solid_c = make_loft_ext(&secs, 48, 0.0, true, false, 1).expect("concave solid loft");
     let inv_c = MeshInvariants::compute(&solid_c);
     assert!(inv_c.watertight && inv_c.non_manifold_edges == 0 && inv_c.boundary_edges == 0);
     assert_eq!(inv_c.genus, 0);
@@ -848,7 +848,7 @@ fn test_concave_loft_alignment_hollow_loft_and_3d_sheet() {
         (0.5, pleated_ring(0.52, 0.04, 48)),
         (1.0, pleated_ring(0.28, 0.01, 48)),
     ];
-    let mantle = make_loft_ext(&mantle_secs, 48, 0.035, true, 2).expect("hollow loft mantle");
+    let mantle = make_loft_ext(&mantle_secs, 48, 0.035, true, false, 2).expect("hollow loft mantle");
     let inv_m = MeshInvariants::compute(&mantle);
     assert!(inv_m.watertight && inv_m.non_manifold_edges == 0 && inv_m.boundary_edges == 0);
     assert_eq!(inv_m.genus, 1);

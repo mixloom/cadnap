@@ -2855,9 +2855,27 @@ pub fn shell_solid(
     open_top: bool,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
+    shell_solid_open(mesh, thickness, if open_top { &[Vec3::Z] } else { &[] }, op_id)
+}
+
+/// Hollow a closed solid with wall thickness `t`, open on each side `open` names: outward axis
+/// directions (`+Z` a tray's top, `-Y` a carcass's front, several at once). Upright prisms cut a
+/// cavity and, for a side across the prism, the cavity again pushed out through that wall; other
+/// solids are solidified inward with those faces removed.
+pub fn shell_solid_open(
+    mesh: &PolyMesh,
+    thickness: f64,
+    open: &[Vec3],
+    op_id: u32,
+) -> Result<PolyMesh, String> {
     if !thickness.is_finite() || thickness <= 1e-9 {
         return Err("shell thickness must be positive".into());
     }
+    if let Some(d) = open.iter().find(|d| d.len() != 1.0 || ![Vec3::X, Vec3::Y, Vec3::Z].iter().any(|a| d.dot(*a).abs() == 1.0)) {
+        return Err(format!("shell opens axis sides (+x, -x, +y, -y, +z, -z), not ({}, {}, {})", d.x, d.y, d.z));
+    }
+    let open_top = open.iter().any(|d| d.z > 0.5);
+    let open_bottom = open.iter().any(|d| d.z < -0.5);
     let bb = mesh.aabb();
     let sz = bb.size();
     let sx = (sz.x - 2.0 * thickness) / sz.x.max(1e-9);
@@ -2865,7 +2883,7 @@ pub fn shell_solid(
     if sx <= 0.01 || sy <= 0.01 {
         return Err("shell thickness exceeds part dimensions".into());
     }
-    if open_top {
+    if open_top || open_bottom {
         if thickness >= sz.z * 0.99 {
             return Err("shell thickness exceeds part height".into());
         }
@@ -2907,12 +2925,9 @@ pub fn shell_solid(
             }
             inner_holes.push(ih);
         }
-        let z_floor = z0 + thickness;
-        let z_top_ext = if open_top {
-            z1 + thickness.max(0.05 * sz.z.max(1e-6))
-        } else {
-            z1 - thickness
-        };
+        let reach = thickness.max(0.05 * sz.z.max(1e-6));
+        let z_floor = if open_bottom { z0 - reach } else { z0 + thickness };
+        let z_top_ext = if open_top { z1 + reach } else { z1 - thickness };
         let mut cavity = if inner_holes.is_empty() {
             make_extrude_2d(&inner_outer, z_floor, z_top_ext, op_id)?
         } else {
@@ -3005,10 +3020,17 @@ pub fn shell_solid(
                 offset_cyls.iter().map(|&(s, ss, _)| (s, ss)).collect();
             tag_matching_curved_surfaces(&mut cavity, &cands);
         }
-        return boolean_op(mesh, &cavity, BoolOp::Difference, Some("cavity"), op_id);
+        let mut out = boolean_op(mesh, &cavity, BoolOp::Difference, Some("cavity"), op_id)?;
+        // A side across the prism opens where the cavity, pushed out through that wall, cuts it.
+        for d in open.iter().filter(|d| d.z == 0.0) {
+            let mut mouth = cavity.clone();
+            mouth.translate(*d * (1.5 * thickness));
+            out = boolean_op(&out, &mouth, BoolOp::Difference, Some("cavity"), op_id)?;
+        }
+        return Ok(out);
     }
 
-    crate::deform::solidify_mesh(mesh, thickness, -1.0, open_top, op_id)
+    crate::deform::solidify_mesh_open(mesh, thickness, -1.0, open, op_id)
 }
 
 /// Mirror a mesh across the X=0, Y=0, or Z=0 plane, optionally unioning with the original.
