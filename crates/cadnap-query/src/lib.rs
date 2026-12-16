@@ -111,6 +111,22 @@ pub fn within(a: &Body, b: &Body, distance: f64) -> bool {
     })
 }
 
+/// The least distance between two bodies' surfaces (`sculta_core::spatial::clearance` over each
+/// two of their solids): 0 when they touch, overlap or one holds the other.
+pub fn distance(a: &Body, b: &Body) -> f64 {
+    let mut best = f64::INFINITY;
+    for (p, pbox) in &a.0 {
+        for (q, qbox) in &b.0 {
+            // Boxes at least `best` apart hold solids at least that far apart.
+            let gap = (pbox.min - qbox.max).max(qbox.min - pbox.max).max(Vec3::ZERO);
+            if gap.len() < best {
+                best = best.min(clearance(p, q).min_distance);
+            }
+        }
+    }
+    best
+}
+
 /// A body's volume and centroid, its solids summed.
 pub fn mass(a: &Body) -> (f64, Vec3) {
     let (mut volume, mut moment) = (0.0, Vec3::ZERO);
@@ -155,6 +171,9 @@ mod tests {
         let beside = block([100.3, 40.0, 0.0], [110.0, 60.0, 18.0]);
         assert!(within(&lower, &beside, 0.51) && !within(&lower, &beside, 0.2));
         assert!(within(&lower, &block([20.0, 20.0, 5.0], [30.0, 30.0, 13.0]), 0.0));
+        assert!((distance(&lower, &beside) - 0.3).abs() < 1e-5);
+        assert_eq!(distance(&lower, &upper), 0.0);
+        assert_eq!(distance(&lower, &block([20.0, 20.0, 5.0], [30.0, 30.0, 13.0])), 0.0);
         let (volume, centroid) = mass(&lower);
         assert!((volume - 180000.0).abs() < 1e-6 && (centroid.z - 9.0).abs() < 1e-9);
     }

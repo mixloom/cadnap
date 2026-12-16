@@ -188,7 +188,23 @@ fn local<const N: usize>(e: &Eval, index: [u32; N]) -> ([[M3; N]; N], [f32; N]) 
 
 const OVERLAP: &str = "two elements start a step inside their contact offset";
 
+/// A vertex, edge or triangle by its vertex indices and positions in `x`, for an error.
+fn element(x: &[V3], ids: &[u32]) -> String {
+    let kind = ["vertex", "edge", "triangle"][ids.len().clamp(1, 3) - 1];
+    let at: Vec<String> = ids
+        .iter()
+        .map(|&i| {
+            format!(
+                "{i} ({}, {}, {})",
+                x[i as usize][0], x[i as usize][1], x[i as usize][2]
+            )
+        })
+        .collect();
+    format!("{kind} {}", at.join(", "))
+}
+
 /// A shell element against a static mesh (ppf's `embed_collision`, push barrier).
+#[allow(clippy::too_many_arguments)]
 fn collision<const N: usize>(
     e: &Eval,
     sys: &mut System,
@@ -197,10 +213,15 @@ fn collision<const N: usize>(
     weight: [f32; N],
     sep: V3,
     reach: Reach,
+    against: impl FnOnce() -> String,
 ) -> Result<(), String> {
     let (blocks, mass) = local(e, index);
     if !(sep.sq() > reach.offset * reach.offset) {
-        return Err(OVERLAP.into());
+        return Err(format!(
+            "{OVERLAP}: cloth {} and collider {}",
+            element(e.x, &index),
+            against()
+        ));
     }
     let normal = sep.normalized();
     let stiffness = barrier::contact_stiffness(&blocks, &weight, &mass, sep, reach.offset);
@@ -211,6 +232,7 @@ fn collision<const N: usize>(
 }
 
 /// Two shell elements (ppf's `embed_contact`, cubic barrier).
+#[allow(clippy::too_many_arguments)]
 fn self_contact<const N: usize>(
     e: &Eval,
     sys: &mut System,
@@ -219,6 +241,7 @@ fn self_contact<const N: usize>(
     weight: [f32; N],
     reach: Reach,
     multiplicity: u32,
+    split: usize,
 ) -> Result<(), String> {
     let sep = |x: &[V3]| {
         let anchor = x[index[0] as usize];
@@ -231,7 +254,11 @@ fn self_contact<const N: usize>(
     let (ex0, ex) = (sep(e.x0), sep(e.x));
     let off2 = reach.offset * reach.offset;
     if !(ex0.sq() > off2) || !(ex.sq() > off2) {
-        return Err(OVERLAP.into());
+        return Err(format!(
+            "{OVERLAP}: cloth {} and cloth {}",
+            element(e.x, &index[..split]),
+            element(e.x, &index[split..])
+        ));
     }
     let (blocks, mass) = local(e, index);
     let stiffness = barrier::contact_stiffness(&blocks, &weight, &mass, ex, reach.offset);
@@ -297,7 +324,9 @@ pub fn assemble(
             let sep = c[0] * (p - t[0]) + c[1] * (p - t[1]) + c[2] * (p - t[2]);
             let r = pair(mesh.vert_reach[v], stat.face_reach[f]);
             if within(sep, r) {
-                collision(e, sys, force, [v as u32], [1.0], sep, r)?;
+                collision(e, sys, force, [v as u32], [1.0], sep, r, || {
+                    element(&stat.verts, &stat.faces[f])
+                })?;
             }
         }
     }
@@ -321,7 +350,9 @@ pub fn assemble(
             let sep = c[0] * (t[0] - y) + c[1] * (t[1] - y) + c[2] * (t[2] - y);
             let r = pair(mesh.face_reach[f], stat.vert_reach[s]);
             if within(sep, r) {
-                collision(e, sys, force, fc, c, sep, r)?;
+                collision(e, sys, force, fc, c, sep, r, || {
+                    element(&stat.verts, &[s as u32])
+                })?;
             }
         }
     }
@@ -345,7 +376,9 @@ pub fn assemble(
             let sep = (c[0] * p0c + c[1] * p1c) - (c[2] * q0c + c[3] * q1c);
             let r = pair(mesh.edge_reach[i], stat.edge_reach[o]);
             if within(sep, r) {
-                collision(e, sys, force, me, [c[0], c[1]], sep, r)?;
+                collision(e, sys, force, me, [c[0], c[1]], sep, r, || {
+                    element(&stat.verts, &ce)
+                })?;
             }
         }
     }
@@ -373,6 +406,7 @@ pub fn assemble(
                     [v as u32, fc[0], fc[1], fc[2]],
                     [1.0, -c[0], -c[1], -c[2]],
                     r,
+                    1,
                     1,
                 )?;
             }
@@ -417,6 +451,7 @@ pub fn assemble(
                     [1.0, -c[0], -c[1]],
                     r,
                     multiplicity,
+                    1,
                 )?;
             }
         }
@@ -447,6 +482,7 @@ pub fn assemble(
                     [c[0], c[1], -c[2], -c[3]],
                     r,
                     1,
+                    2,
                 )?;
             }
         }
@@ -499,6 +535,7 @@ pub fn assemble(
                     [1.0, -1.0],
                     r,
                     multiplicity,
+                    1,
                 )?;
             }
         }
@@ -678,10 +715,12 @@ pub fn line_search(
     trees.refit(mesh, a, b, max_t);
     let mut stack = std::mem::take(&mut trees.stack);
     let mut hits = Vec::new();
-    let mut overlap = false;
+    let mut first: Option<String> = None;
     let mut smallest = max_t;
-    let mut fold = |toi: &mut f32, (t, o): (f32, bool)| {
-        overlap |= o;
+    let mut fold = |toi: &mut f32, (t, o): (f32, bool), what: &dyn Fn() -> String| {
+        if o && first.is_none() {
+            first = Some(what());
+        }
         if t < *toi || t.is_nan() {
             *toi = t;
         }
@@ -711,7 +750,13 @@ pub fn line_search(
                         toi,
                         eps,
                     );
-                    fold(&mut toi, hit);
+                    fold(&mut toi, hit, &|| {
+                        format!(
+                            "cloth {} and cloth {}",
+                            element(a, &[i as u32]),
+                            element(a, &fc)
+                        )
+                    });
                 }
                 Some(dup) => {
                     let (j, k) = (fc[(dup + 1) % 3], fc[(dup + 2) % 3]);
@@ -727,7 +772,13 @@ pub fn line_search(
                         toi,
                         eps,
                     );
-                    fold(&mut toi, hit);
+                    fold(&mut toi, hit, &|| {
+                        format!(
+                            "cloth {} and cloth {}",
+                            element(a, &[i as u32]),
+                            element(a, &[j, k])
+                        )
+                    });
                 }
             }
         }
@@ -738,7 +789,13 @@ pub fn line_search(
             }
             let r = pair(rv, mesh.vert_reach[o]);
             let hit = accd::point_point(a[i], b[i], a[o], b[o], r.offset, r.ghat, max_t, toi, eps);
-            fold(&mut toi, hit);
+            fold(&mut toi, hit, &|| {
+                format!(
+                    "cloth {} and cloth {}",
+                    element(a, &[i as u32]),
+                    element(a, &[o as u32])
+                )
+            });
         }
         if mesh.vert_mass[i] != 0.0 {
             collect(&trees.static_face, &q, &mut stack, &mut hits);
@@ -746,7 +803,13 @@ pub fn line_search(
                 let t = pts(&stat.verts, stat.faces[f]);
                 let r = pair(rv, stat.face_reach[f]);
                 let hit = accd::point_triangle(a[i], b[i], t, t, r.offset, r.ghat, max_t, toi, eps);
-                fold(&mut toi, hit);
+                fold(&mut toi, hit, &|| {
+                    format!(
+                        "cloth {} and collider {}",
+                        element(a, &[i as u32]),
+                        element(&stat.verts, &stat.faces[f])
+                    )
+                });
             }
         }
         smallest = smallest.min(toi);
@@ -779,7 +842,13 @@ pub fn line_search(
                 toi,
                 eps,
             );
-            fold(&mut toi, hit);
+            fold(&mut toi, hit, &|| {
+                format!(
+                    "cloth {} and collider {}",
+                    element(a, &fc),
+                    element(&stat.verts, &[s as u32])
+                )
+            });
         }
         smallest = smallest.min(toi);
     }
@@ -813,7 +882,9 @@ pub fn line_search(
                     toi,
                     eps,
                 );
-                fold(&mut toi, hit);
+                fold(&mut toi, hit, &|| {
+                    format!("cloth {} and cloth {}", element(a, &e0), element(a, &e1))
+                });
             } else {
                 // Shared vertex: each far end against the other edge.
                 let (i, j) = if e0[0] == e1[0] {
@@ -848,8 +919,15 @@ pub fn line_search(
                     toi,
                     eps,
                 );
-                fold(&mut toi, t0);
-                fold(&mut toi, t1);
+                let pair_of = |p: usize, q: usize| {
+                    format!(
+                        "cloth {} and cloth {}",
+                        element(a, &[p as u32]),
+                        element(a, &[s as u32, q as u32])
+                    )
+                };
+                fold(&mut toi, t0, &|| pair_of(p1, p2));
+                fold(&mut toi, t1, &|| pair_of(p2, p1));
             }
         }
         if !mesh.edge_fixed[k] && e0.iter().any(|&v| mesh.vert_mass[v as usize] > 0.0) {
@@ -868,14 +946,20 @@ pub fn line_search(
                     toi,
                     eps,
                 );
-                fold(&mut toi, hit);
+                fold(&mut toi, hit, &|| {
+                    format!(
+                        "cloth {} and collider {}",
+                        element(a, &e0),
+                        element(&stat.verts, &stat.edges[o])
+                    )
+                });
             }
         }
         smallest = smallest.min(toi);
     }
     trees.stack = stack;
-    if overlap {
-        return Err(OVERLAP.into());
+    if let Some(what) = first {
+        return Err(format!("{OVERLAP}: {what}"));
     }
     smallest = smallest.min(analytic_sweep(mesh, analytic, a, b, max_t, eps));
     Ok((smallest / max_t).min(1.0))

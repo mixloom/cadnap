@@ -681,33 +681,10 @@ fn solve_chart_lscm(mesh: &PolyMesh, faces: &[usize]) -> Chart {
     }
 
     // Exact 2D Monotone-Chain Convex Hull + Exact Edge-Aligned Rotating Calipers OBB!
-    let mut pts: Vec<[f64; 2]> = uvs.clone();
-    pts.sort_by(|a, b| a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1])));
-    pts.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-11 && (a[1] - b[1]).abs() < 1e-11);
-    let cross2 = |o: [f64; 2], a: [f64; 2], b: [f64; 2]| -> f64 {
-        (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
-    };
-    let mut hull: Vec<[f64; 2]> = Vec::with_capacity(pts.len());
-    if pts.len() >= 3 {
-        let mut lower = Vec::new();
-        for &p in &pts {
-            while lower.len() >= 2 && cross2(lower[lower.len() - 2], lower[lower.len() - 1], p) <= 0.0 {
-                lower.pop();
-            }
-            lower.push(p);
-        }
-        let mut upper = Vec::new();
-        for &p in pts.iter().rev() {
-            while upper.len() >= 2 && cross2(upper[upper.len() - 2], upper[upper.len() - 1], p) <= 0.0 {
-                upper.pop();
-            }
-            upper.push(p);
-        }
-        lower.pop();
-        upper.pop();
-        hull = lower;
-        hull.extend(upper);
-    }
+    let hull: Vec<[f64; 2]> = crate::math::convex_hull_2d(&uvs.iter().map(|p| (p[0], p[1])).collect::<Vec<_>>())
+        .into_iter()
+        .map(|(u, v)| [u, v])
+        .collect();
     let test_pts: &[[f64; 2]] = if hull.len() >= 3 { &hull } else { &uvs };
     let mut best_sc = (0.0f64, 1.0f64);
     let mut best_bb_area = f64::INFINITY;
