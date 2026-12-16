@@ -1,7 +1,7 @@
 //! sculta-print: Pure-Rust 3D printing DFM audit, unit bridging, orientation,
 //! diagnostic heatmap, slicer-ready .3mf / .step export, CLI, and opt-in MCP.
 
-pub mod bvh;
+pub use sculta_core::tri_bvh as bvh;
 pub mod dfm;
 pub mod export_3mf;
 pub mod heatmap;

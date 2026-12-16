@@ -1,9 +1,10 @@
 //! Pure-Rust 4-wide SIMD triangle AABB BVH with Möller–Trumbore raycasting,
 //! Ericson closest-point surface distance, and AABB overlap queries.
 
-use sculta_core::bvh4::Bvh4;
-use sculta_core::math::{Aabb, Vec3};
-use sculta_core::PolyMesh;
+use crate::bvh4::Bvh4;
+use crate::math::{Aabb, Vec3};
+use crate::spatial::closest_pt_on_tri;
+use crate::PolyMesh;
 
 #[derive(Debug, Clone, Copy)]
 pub struct BvhTri {
@@ -167,6 +168,35 @@ impl TriBvh {
         best_hit
     }
 
+    /// Every hit of the ray from `origin` along `dir` (normalized here) within `max_t` of it,
+    /// nearest first (ties by triangle).
+    pub fn raycast_all(&self, origin: Vec3, dir: Vec3, max_t: f64) -> Vec<RayHit> {
+        let mut hits = Vec::new();
+        let len_sq = dir.len_sq();
+        if self.bvh.is_empty() || !origin.is_finite() || !len_sq.is_finite() || len_sq < 1e-24 || max_t.is_nan() {
+            return hits;
+        }
+        let d = dir / len_sq.sqrt();
+        // Never tightened, so traversal visits every leaf the ray meets before `max_t`.
+        let mut reach = max_t;
+        self.bvh.traverse_ray_ordered(origin, d, 1e-7, &mut reach, |leaf, reach| {
+            for &ti in leaf {
+                let tri = &self.tris[ti as usize];
+                if let Some((t, u, v)) = ray_tri_mt(origin, d, tri, 1e-7, f64::INFINITY).filter(|h| h.0 <= *reach) {
+                    hits.push(RayHit { t, point: origin + d * t, face_idx: tri.face_idx, tri_idx: ti as usize, normal: tri.normal, u, v });
+                }
+            }
+        });
+        hits.sort_by(|a, b| a.t.total_cmp(&b.t).then(a.tri_idx.cmp(&b.tri_idx)));
+        hits
+    }
+
+    /// The tree over `tris()`: its leaves' indices are positions in `tris()`.
+    #[inline]
+    pub fn bvh(&self) -> &Bvh4 {
+        &self.bvh
+    }
+
     pub fn closest_point(&self, p: Vec3) -> Option<ClosestPointHit> {
         if self.bvh.is_empty() || !p.is_finite() {
             return None;
@@ -262,59 +292,20 @@ fn point_aabb_dist_sq(p: Vec3, bb: &Aabb) -> f64 {
     dx * dx + dy * dy + dz * dz
 }
 
-#[inline]
-pub(crate) fn closest_pt_on_tri(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
-    let ab = b - a;
-    let ac = c - a;
-    let ap = p - a;
-    let d1 = ab.dot(ap);
-    let d2 = ac.dot(ap);
-    if d1 <= 0.0 && d2 <= 0.0 {
-        return a;
-    }
-
-    let bp = p - b;
-    let d3 = ab.dot(bp);
-    let d4 = ac.dot(bp);
-    if d3 >= 0.0 && d4 <= d3 {
-        return b;
-    }
-
-    let vc = d1 * d4 - d3 * d2;
-    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
-        let v = d1 / (d1 - d3);
-        return a + ab * v;
-    }
-
-    let cp = p - c;
-    let d5 = ab.dot(cp);
-    let d6 = ac.dot(cp);
-    if d6 >= 0.0 && d5 <= d6 {
-        return c;
-    }
-
-    let vb = d5 * d2 - d1 * d6;
-    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
-        let w = d2 / (d2 - d6);
-        return a + ac * w;
-    }
-
-    let va = d3 * d6 - d5 * d4;
-    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
-        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-        return b + (c - b) * w;
-    }
-
-    let denom = 1.0 / (va + vb + vc);
-    let v = vb * denom;
-    let w = vc * denom;
-    a + ab * v + ac * w
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sculta_core::primitives::{make_box, make_extrude_2d};
+    use crate::primitives::{make_box, make_extrude_2d};
+
+    #[test]
+    fn raycast_all_finds_both_walls_within_reach_nearest_first() {
+        let bvh = TriBvh::build(&make_box(20.0, 10.0, 6.0, 1));
+        let through = |max| bvh.raycast_all(Vec3::new(-15.0, 1.0, 0.5), Vec3::new(2.0, 0.0, 0.0), max);
+        let ts: Vec<f64> = through(100.0).iter().map(|h| h.t).collect();
+        assert_eq!(ts.len(), 2, "{ts:?}");
+        assert!((ts[0] - 5.0).abs() < 1e-9 && (ts[1] - 25.0).abs() < 1e-9, "{ts:?}");
+        assert_eq!(through(10.0).len(), 1);
+    }
 
     #[test]
     fn test_bvh_raycast_axes_and_skip_face() {

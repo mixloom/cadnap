@@ -702,6 +702,21 @@ mod tests {
     }
 
     #[test]
+    fn a_sheet_starting_inside_the_contact_offset_names_the_pair() {
+        let mut s = scene();
+        s.shells[0].vertices.iter_mut().for_each(|v| v[1] = 0.105);
+        s.colliders[0].contact_offset = 0.01;
+        let Err(err) = Solver::new(&s).and_then(|mut x| x.run_to_frame(1)) else {
+            panic!("the sheet starts inside the offset")
+        };
+        let err = err.to_string();
+        assert!(
+            err.contains("cloth vertex") && err.contains("collider triangle"),
+            "{err}"
+        );
+    }
+
+    #[test]
     fn a_restored_solver_goes_on_as_if_it_never_stopped() {
         let mut whole = Solver::new(&scene()).unwrap();
         whole.run_to_frame(30).unwrap();

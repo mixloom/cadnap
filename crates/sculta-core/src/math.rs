@@ -231,3 +231,55 @@ impl Aabb {
             && self.max.z >= other.min.z - eps
     }
 }
+
+fn cross2(o: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
+    (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0)
+}
+
+/// The convex hull of `pts` (Andrew's monotone chain), counter-clockwise from its lowest-x point,
+/// collinear points dropped; non-finite points are skipped and fewer than three come back as they are.
+pub fn convex_hull_2d(pts: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    if pts.is_empty() {
+        return Vec::new();
+    }
+    let mut sorted: Vec<(f64, f64)> = pts
+        .iter()
+        .copied()
+        .filter(|(x, y)| x.is_finite() && y.is_finite())
+        .collect();
+    sorted.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+    sorted.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9);
+    if sorted.len() <= 2 {
+        return sorted;
+    }
+
+    let mut lower = Vec::with_capacity(sorted.len());
+    for &p in &sorted {
+        while lower.len() >= 2 && cross2(lower[lower.len() - 2], lower[lower.len() - 1], p) <= 0.0 {
+            lower.pop();
+        }
+        lower.push(p);
+    }
+    let mut upper = Vec::with_capacity(sorted.len());
+    for &p in sorted.iter().rev() {
+        while upper.len() >= 2 && cross2(upper[upper.len() - 2], upper[upper.len() - 1], p) <= 0.0 {
+            upper.pop();
+        }
+        upper.push(p);
+    }
+    lower.pop();
+    upper.pop();
+    lower.extend(upper);
+    lower
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn convex_hull_2d_keeps_the_corners_counter_clockwise() {
+        let pts = [(0.0, 0.0), (400.0, 0.0), (200.0, 100.0), (400.0, 300.0), (0.0, 300.0), (200.0, 0.0), (f64::NAN, 1.0)];
+        assert_eq!(convex_hull_2d(&pts), vec![(0.0, 0.0), (400.0, 0.0), (400.0, 300.0), (0.0, 300.0)]);
+    }
+}
