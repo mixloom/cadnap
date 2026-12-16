@@ -217,6 +217,19 @@ pub fn solidify_mesh(
     open_top: bool,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
+    solidify_mesh_open(mesh, thickness, offset, if open_top { &[Vec3::Z] } else { &[] }, op_id)
+}
+
+/// [`solidify_mesh`] opening each side `open` names (outward axis directions, e.g. `-Y` a box's
+/// front): the flat faces facing that way at the solid's extreme are removed first.
+pub fn solidify_mesh_open(
+    mesh: &PolyMesh,
+    thickness: f64,
+    offset: f64,
+    open: &[Vec3],
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    let open_top = open.iter().any(|d| d.z > 0.5);
     if thickness.abs() < 1e-9 {
         return Err("solidify thickness must be non-zero".into());
     }
@@ -225,23 +238,37 @@ pub fn solidify_mesh(
     }
 
     let bb = mesh.aabb();
-    let z_tol = (1e-4 * bb.size().z).max(1e-9);
+    // Each open side: how far the solid reaches that way, and the tolerance there.
+    let sides: Vec<(Vec3, f64, f64)> = open
+        .iter()
+        .map(|&d| {
+            let along = mesh.verts.iter().map(|v| v.dot(d));
+            let (lo, hi) = along.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), x| (a.min(x), b.max(x)));
+            (d, hi, (1e-4 * (hi - lo)).max(1e-9))
+        })
+        .collect();
     let mut keep_faces: Vec<usize> = Vec::with_capacity(mesh.faces.len());
-    let mut skipped_top = 0usize;
+    let mut skipped = vec![0usize; sides.len()];
     for (fi, f) in mesh.faces.iter().enumerate() {
-        if open_top {
-            let n = mesh.face_normal(fi);
-            let z_avg = f.verts.iter().map(|&vi| mesh.verts[vi].z).sum::<f64>() / (f.verts.len().max(1) as f64);
-            let all_at_top = f.verts.iter().all(|&vi| (mesh.verts[vi].z - bb.max.z).abs() < z_tol);
-            if (n.z > 0.85 && (z_avg - bb.max.z).abs() < z_tol) || (n.len_sq() < 1e-12 && all_at_top) {
-                skipped_top += 1;
-                continue;
-            }
+        let n = mesh.face_normal(fi);
+        let k = f.verts.len().max(1) as f64;
+        let side = sides.iter().position(|&(d, extreme, tol)| {
+            let avg = f.verts.iter().map(|&vi| mesh.verts[vi].dot(d)).sum::<f64>() / k;
+            let all_at = f.verts.iter().all(|&vi| (mesh.verts[vi].dot(d) - extreme).abs() < tol);
+            (n.dot(d) > 0.85 && (avg - extreme).abs() < tol) || (n.len_sq() < 1e-12 && all_at)
+        });
+        match side {
+            Some(s) => skipped[s] += 1,
+            None => keep_faces.push(fi),
         }
-        keep_faces.push(fi);
     }
-    if open_top && skipped_top == 0 {
-        return Err("open_top=true found no flat top face to open (cut a flat top first or pass open_top=false)".into());
+    if let Some(s) = skipped.iter().position(|&c| c == 0) {
+        let d = sides[s].0;
+        return Err(if d.z > 0.5 {
+            "open_top=true found no flat top face to open (cut a flat top first or pass open_top=false)".into()
+        } else {
+            format!("open side ({}, {}, {}) found no flat face facing that way to open", d.x, d.y, d.z)
+        });
     }
     if keep_faces.is_empty() {
         return Err("solidify: no faces left after removing top".into());
@@ -397,7 +424,8 @@ pub fn solidify_mesh(
                 // bottom/top cap rim past the adjacent side ring even though the surface curvature
                 // easily accommodates `thickness`. Fall back to offsetting the side walls with
                 // side-only normals and trimming/capping the inner cavity at the exact offset Z plane(s).
-                if thickness > 0.0 && inner_fac < -1e-9 {
+                // The trimmed caps are level: only a top may be open.
+                if thickness > 0.0 && inner_fac < -1e-9 && open.iter().all(|d| d.z > 0.5) {
                     if let Some(trimmed) = solidify_trimmed_z_caps(
                         mesh,
                         &keep_faces,

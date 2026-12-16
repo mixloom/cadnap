@@ -655,7 +655,7 @@ pub fn make_tube(points: &[Vec3], radius: f64, ring_segs: usize, closed: bool, o
         })
         .collect();
     let mut m = PolyMesh::new();
-    let rings = add_sweep_rings(&mut m, points, closed, Vec3::Y, "tube", &|_| circle.clone())?;
+    let rings = add_sweep_rings(&mut m, points, closed, Vec3::Y, None, "tube", &|_| circle.clone())?;
 
     let seg_count = if closed { n } else { n - 1 };
     let mut seg_face_ranges: Vec<(usize, usize, Vec3, Vec3)> = Vec::with_capacity(seg_count);
@@ -714,6 +714,35 @@ pub fn make_tube(points: &[Vec3], radius: f64, ring_segs: usize, closed: bool, o
         }
     }
     Ok(m)
+}
+
+/// A round tube along `points` with its corners bent to arcs of centreline radius `fillets` (one
+/// radius, or one per point; 0 keeps a corner sharp; see [`crate::curves::fillet_polyline`]),
+/// otherwise as [`make_tube`]. A bend tighter than the tube's own radius would fold it, so errors.
+pub fn make_tube_rounded(
+    points: &[Vec3],
+    radius: f64,
+    fillets: &[f64],
+    ring_segs: usize,
+    closed: bool,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    let n = points.len();
+    let repeated = n >= 3 && (points[0] - points[n - 1]).len() <= radius.abs() * 1e-6;
+    let (points, fillets) = if repeated {
+        (&points[..n - 1], if fillets.len() == n { &fillets[..n - 1] } else { fillets })
+    } else {
+        (points, fillets)
+    };
+    if let Some(i) = fillets.iter().position(|&r| r > 0.0 && r < radius - 1e-9) {
+        let r = fillets[i];
+        return Err(format!(
+            "tube: a fillet of {r} (point {i}) is tighter than the tube's radius {radius}: a tube bent tighter folds on itself"
+        ));
+    }
+    let closed = closed || repeated;
+    let path = crate::curves::fillet_polyline(points, fillets, closed)?;
+    make_tube(&path, radius, ring_segs, closed, op_id)
 }
 
 /// Elliptical arc tube in the XZ plane (ideal for handles, arches, hooks).
@@ -1078,17 +1107,21 @@ fn align_ring_to_prev(prev: &[(f64, f64)], curr: &mut [(f64, f64)]) {
 
 /// Watertight loft interpolating arbitrary 2D cross-section polygons across elevations `(z, poly_2d)`.
 pub fn make_loft(sections: &[(f64, Vec<(f64, f64)>)], segs: usize, op_id: u32) -> Result<PolyMesh, String> {
-    make_loft_ext(sections, segs, 0.0, true, op_id)
+    make_loft_ext(sections, segs, 0.0, true, false, op_id)
 }
 
 /// Extended watertight loft supporting concave-safe cyclic ring alignment (`align`) and
 /// open-ended thin-walled hollow shells (`thickness > 0`, ideal for draped mantles, skirts,
-/// sleeves, collars, and curved architectural drums without booleans).
+/// sleeves, collars, and curved architectural drums without booleans). `align` turns each ring to
+/// best match the one below; off, sections of one point count join point k to point k. `smooth`
+/// runs a spline through the sections instead of ruling straight between them. A solid loft's
+/// faces carry fabric UVs (see [`FabricUv`]); its flat ends their x, y.
 pub fn make_loft_ext(
     sections: &[(f64, Vec<(f64, f64)>)],
     segs: usize,
     thickness: f64,
     align: bool,
+    smooth: bool,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
     if sections.len() < 2 {
@@ -1140,6 +1173,9 @@ pub fn make_loft_ext(
             }
         }
         rings_2d.push((*z, resampled));
+    }
+    if smooth && rings_2d.len() > 2 {
+        rings_2d = smooth_rings(&rings_2d)?;
     }
 
     if thickness > 1e-9 {
@@ -1239,27 +1275,111 @@ pub fn make_loft_ext(
         }
         rings.push(ring);
     }
+    let fabric = FabricUv::new(&m, &rings, false);
     for s in 0..(rings.len() - 1) {
         for i in 0..segs {
             let j = (i + 1) % segs;
-            m.add_face(
+            let fi = m.add_face(
                 smallvec![rings[s][i], rings[s][j], rings[s + 1][j], rings[s + 1][i]],
                 op_id,
                 Some("loft"),
             );
+            m.faces[fi].uvs = vec![fabric.at(s, i), fabric.at(s, i + 1), fabric.at(s + 1, i + 1), fabric.at(s + 1, i)];
         }
     }
-    let bot_rev: smallvec::SmallVec<[usize; 4]> = rings[0].iter().rev().copied().collect();
-    m.add_face(bot_rev, op_id, Some("bottom"));
-    let top_f: smallvec::SmallVec<[usize; 4]> = rings
-        .last()
-        .expect("loft produces at least two rings")
-        .iter()
-        .copied()
-        .collect();
-    m.add_face(top_f, op_id, Some("top"));
+    let last = rings.len() - 1;
+    for (ring, tag) in [(0, "bottom"), (last, "top")] {
+        let mut corners: Vec<usize> = rings[ring].clone();
+        if ring == 0 {
+            corners.reverse();
+        }
+        let fi = m.add_face(corners.iter().copied().collect::<smallvec::SmallVec<[usize; 4]>>(), op_id, Some(tag));
+        m.faces[fi].uvs = corners.iter().map(|&vi| [m.verts[vi].x as f32, m.verts[vi].y as f32]).collect();
+    }
     m.ensure_outward_winding();
     Ok(m)
+}
+
+/// A loft section: its z and its outline.
+type Section = (f64, Vec<(f64, f64)>);
+
+/// Pieces a smooth loft runs between two sections, on average.
+const LOFT_STEPS: f64 = 6.0;
+
+/// Rings on a spline through each point's sections: chord-length parameters through the rings'
+/// middles, `LOFT_STEPS` pieces a span on average (2 at least), a natural cubic, or a monotone one
+/// when a span is over 4 times another (a natural cubic overshoots between uneven spans).
+fn smooth_rings(rings: &[Section]) -> Result<Vec<Section>, String> {
+    let middle = |(z, ring): &Section| {
+        let n = ring.len() as f64;
+        Vec3::new(ring.iter().map(|p| p.0).sum::<f64>() / n, ring.iter().map(|p| p.1).sum::<f64>() / n, *z)
+    };
+    let mut params = vec![0.0];
+    for pair in rings.windows(2) {
+        params.push(params[params.len() - 1] + (middle(&pair[1]) - middle(&pair[0])).len());
+    }
+    let spans: Vec<f64> = params.windows(2).map(|p| p[1] - p[0]).collect();
+    let mean = params[params.len() - 1] / spans.len() as f64;
+    let mut ts = vec![0.0];
+    for (i, &span) in spans.iter().enumerate() {
+        let pieces = ((LOFT_STEPS * span / mean).round() as usize).max(2);
+        ts.extend((1..=pieces).map(|j| params[i] + span * j as f64 / pieces as f64));
+    }
+    let (least, most) = spans.iter().fold((f64::INFINITY, 0.0f64), |(a, b), &s| (a.min(s), b.max(s)));
+    let run = |value: &dyn Fn(&Section) -> f64| {
+        let values: Vec<f64> = rings.iter().map(value).collect();
+        if most > 4.0 * least {
+            crate::curves::monotone_cubic(&values, &params, &ts)
+        } else {
+            crate::curves::natural_cubic(&values, &params, &ts)
+        }
+    };
+    let zs = run(&|r| r.0);
+    if let Some(i) = zs.windows(2).position(|w| w[1] <= w[0]) {
+        return Err(format!("smooth loft overshoots below z {} between its sections; space them more evenly", zs[i]));
+    }
+    let count = rings[0].1.len();
+    let paths: Vec<(Vec<f64>, Vec<f64>)> = (0..count).map(|k| (run(&|r| r.1[k].0), run(&|r| r.1[k].1))).collect();
+    Ok(zs.iter().enumerate().map(|(i, &z)| (z, paths.iter().map(|(xs, ys)| (xs[i], ys[i])).collect())).collect())
+}
+
+/// Fabric UVs on the bands between rings (each ring a loop of vertex indices; ring `s` joined to
+/// ring `s + 1`, the last back to the first when `closed`): u round each ring by arc length from
+/// its first point, on to the ring's whole length at the seam rather than back to 0; v along each
+/// point's own path. In model units, so a fabric's scale is its repeat.
+pub(crate) struct FabricUv {
+    u: Vec<Vec<f64>>,
+    v: Vec<Vec<f64>>,
+}
+
+impl FabricUv {
+    pub(crate) fn new(m: &PolyMesh, rings: &[Vec<usize>], closed: bool) -> Self {
+        let count = rings[0].len();
+        let ring = |s: usize| &rings[s % rings.len()];
+        let apart = |a: usize, b: usize| (m.verts[a] - m.verts[b]).len();
+        let bands = rings.len() + usize::from(closed);
+        let u = (0..bands)
+            .map(|s| {
+                let mut run = vec![0.0];
+                for k in 1..=count {
+                    run.push(run[k - 1] + apart(ring(s)[k - 1], ring(s)[k % count]));
+                }
+                run
+            })
+            .collect();
+        let mut v = vec![vec![0.0; count]];
+        for s in 1..bands {
+            let next = (0..count).map(|k| v[s - 1][k] + apart(ring(s - 1)[k], ring(s)[k])).collect();
+            v.push(next);
+        }
+        Self { u, v }
+    }
+
+    /// Ring `s`'s point `k` (`k` up to the ring's count, the seam's far side; `s` up to the ring
+    /// count on a closed band, the first ring met again).
+    pub(crate) fn at(&self, s: usize, k: usize) -> [f32; 2] {
+        [self.u[s][k] as f32, self.v[s][k % self.v[s].len()] as f32]
+    }
 }
 
 /// Watertight thickened 3D parametric surface sheet built from a `rows x cols` grid of 3D points.
@@ -1513,59 +1633,84 @@ pub fn make_sweep(
     closed: bool,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
-    if profile_2d.len() < 3 {
-        return Err("sweep requires a 2D profile with at least 3 points".into());
-    }
+    make_sweep_sections(&[profile_2d.to_vec()], path, closed, None, op_id)
+}
+
+/// Sweep closed 2D cross-sections along a 3D polyline: one section for the whole path, or one per
+/// path point (each of the same point count, joined point to point), placed on rotation-minimising
+/// frames with miter joints at the corners. `width` sets the direction of the sections' x axis at
+/// the first point (default: across the path from +Z); a `closed` path (or one ending where it
+/// starts) unwinds any leftover roll evenly along its length. Sides carry fabric UVs
+/// ([`FabricUv`]), an open sweep's ends their section's x, y.
+pub fn make_sweep_sections(
+    sections: &[Vec<(f64, f64)>],
+    path: &[Vec3],
+    closed: bool,
+    width: Option<Vec3>,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
     if path.len() < 2 {
         return Err("sweep requires a 3D path with at least 2 points".into());
-    }
-    if profile_2d
-        .iter()
-        .any(|&(x, y)| !x.is_finite() || !y.is_finite())
-    {
-        return Err("sweep profile contains non-finite coordinates".into());
     }
     if path.iter().any(|p| !p.is_finite()) {
         return Err("sweep path contains non-finite coordinates".into());
     }
-    // Ensure CCW profile in 2D
-    let mut area2 = 0.0;
-    let np = profile_2d.len();
-    for i in 0..np {
-        let (x0, y0) = profile_2d[i];
-        let (x1, y1) = profile_2d[(i + 1) % np];
-        area2 += x0 * y1 - x1 * y0;
+    if sections.len() != 1 && sections.len() != path.len() {
+        return Err(format!("sweep needs one section, or one per path point ({}): got {}", path.len(), sections.len()));
     }
-    if !area2.is_finite() || area2.abs() <= 1e-12 {
-        return Err("sweep requires a non-degenerate 2D profile with non-zero area".into());
+    let np = sections[0].len();
+    let mut sign = 0.0;
+    for (i, section) in sections.iter().enumerate() {
+        if section.len() < 3 || section.len() != np {
+            return Err(format!("sweep: section {i} has {} points; every section needs the same count, 3 or more ({np} in section 0)", section.len()));
+        }
+        if section.iter().any(|&(x, y)| !x.is_finite() || !y.is_finite()) {
+            return Err("sweep profile contains non-finite coordinates".into());
+        }
+        let area2 = 2.0 * crate::curves::poly_area_2d(section);
+        if !area2.is_finite() || area2.abs() <= 1e-12 {
+            return Err("sweep requires a non-degenerate 2D profile with non-zero area".into());
+        }
+        if i == 0 {
+            sign = area2.signum();
+        } else if area2.signum() != sign {
+            return Err(format!("sweep: section {i} runs the other way round from section 0"));
+        }
     }
-    let prof: Vec<(f64, f64)> = if area2 < 0.0 {
-        profile_2d.iter().rev().copied().collect()
-    } else {
-        profile_2d.to_vec()
-    };
-
+    // Ensure CCW sections in 2D, every one reversed alike so their points still match.
+    let ccw: Vec<Vec<(f64, f64)>> =
+        sections.iter().map(|sec| if sign < 0.0 { sec.iter().rev().copied().collect() } else { sec.clone() }).collect();
+    let mut path = path;
+    let mut closed = closed;
+    let n0 = path.len();
+    if n0 >= 3 && (path[0] - path[n0 - 1]).len() <= 1e-9 * path[0].len().max(1.0) {
+        path = &path[..n0 - 1];
+        closed = true;
+    }
     let n = path.len();
+    let section = |i: usize| ccw[if ccw.len() == 1 { 0 } else { i }].clone();
     let mut m = PolyMesh::new();
-    let rings = add_sweep_rings(&mut m, path, closed, Vec3::Z, "sweep", &|_| prof.clone())?;
+    let rings = add_sweep_rings(&mut m, path, closed, Vec3::Z, width, "sweep", &section)?;
+    let fabric = FabricUv::new(&m, &rings, closed);
 
     let seg_count = if closed { n } else { n - 1 };
     for i in 0..seg_count {
         let ni = (i + 1) % n;
         for j in 0..np {
             let nj = (j + 1) % np;
-            m.add_face(
+            let fi = m.add_face(
                 smallvec![rings[i][j], rings[ni][j], rings[ni][nj], rings[i][nj]],
                 op_id,
                 Some("sweep"),
             );
+            m.faces[fi].uvs = vec![fabric.at(i, j), fabric.at(i + 1, j), fabric.at(i + 1, j + 1), fabric.at(i, j + 1)];
         }
     }
     if !closed {
-        let start_cap: smallvec::SmallVec<[usize; 4]> = rings[0].iter().copied().collect();
-        m.add_face(start_cap, op_id, Some("cap_start"));
-        let end_cap: smallvec::SmallVec<[usize; 4]> = rings[n - 1].iter().rev().copied().collect();
-        m.add_face(end_cap, op_id, Some("cap_end"));
+        let fs = m.add_face(rings[0].iter().copied().collect::<smallvec::SmallVec<[usize; 4]>>(), op_id, Some("cap_start"));
+        m.faces[fs].uvs = section(0).iter().map(|&(x, y)| [x as f32, y as f32]).collect();
+        let fe = m.add_face(rings[n - 1].iter().rev().copied().collect::<smallvec::SmallVec<[usize; 4]>>(), op_id, Some("cap_end"));
+        m.faces[fe].uvs = section(n - 1).iter().rev().map(|&(x, y)| [x as f32, y as f32]).collect();
     }
     m.ensure_outward_winding();
     Ok(m)
@@ -1879,6 +2024,7 @@ pub(crate) fn add_sweep_rings(
     path: &[Vec3],
     closed: bool,
     up: Vec3,
+    width: Option<Vec3>,
     what: &str,
     section: &dyn Fn(usize) -> Vec<(f64, f64)>,
 ) -> Result<Vec<Vec<usize>>, String> {
@@ -1903,10 +2049,16 @@ pub(crate) fn add_sweep_rings(
     // closed path that direction is `p[1] - p[n-1]`, which keeps the profile's roll against the loop.
     let seed = if closed { (path[1] - path[n - 1]).normalized() } else { dirs[0] };
     let seed = if seed.len_sq() < 1e-12 { dirs[0] } else { seed };
-    let mut normal = if seed.dot(up).abs() < 0.9 {
-        seed.cross(up).normalized()
-    } else {
-        seed.cross(Vec3::X).normalized()
+    let mut normal = match width {
+        Some(w) => {
+            let across = w - seed * seed.dot(w);
+            if !across.is_finite() || across.len() < 1e-8 * w.len().max(1.0) {
+                return Err(format!("{what}: the width direction ({}, {}, {}) runs along the path at its start; choose one across it", w.x, w.y, w.z));
+            }
+            across.normalized()
+        }
+        None if seed.dot(up).abs() < 0.9 => seed.cross(up).normalized(),
+        None => seed.cross(Vec3::X).normalized(),
     };
     normal = turn(normal, seed, dirs[0]).unwrap_or(normal);
     let mut binormal = dirs[0].cross(normal).normalized();
@@ -1919,8 +2071,27 @@ pub(crate) fn add_sweep_rings(
         }
         frames.push((normal, binormal));
     }
+    let length = |k: usize| (path[(k + 1) % n] - path[k]).len();
+    // A loop out of plane comes round with its frame rolled: unwind that roll evenly by length.
+    if closed {
+        let (first, last) = (frames[0].0, frames[seg_count - 1].0);
+        let end = turn(last, dirs[seg_count - 1], dirs[0]).unwrap_or(last);
+        let roll = dirs[0].dot(end.cross(first)).atan2(end.dot(first));
+        if roll.abs() > 1e-9 {
+            let total: f64 = (0..seg_count).map(length).sum();
+            let mut run = 0.0;
+            for k in 0..seg_count {
+                let normal = rodrigues(frames[k].0, dirs[k], roll * run / total).normalized();
+                frames[k] = (normal, dirs[k].cross(normal).normalized());
+                run += length(k);
+            }
+        }
+    }
 
     let mut rings: Vec<Vec<Vec3>> = Vec::with_capacity(n);
+    // Each point's turn and how far its section reaches from the path: what a fold needs.
+    let mut turns = vec![0.0f64; n];
+    let mut reaches = vec![0.0f64; n];
     for (i, &origin) in path.iter().enumerate() {
         // The ring comes from the segment leaving the point; an open path's last point has none.
         let k = if closed || i + 1 < n { i } else { i - 1 };
@@ -1943,9 +2114,12 @@ pub(crate) fn add_sweep_rings(
             if d_in.cross(dirs[k]).len() > 1e-9 {
                 miter = Some(bisector.normalized());
             }
+            turns[i] = d_in.dot(dirs[k]).clamp(-1.0, 1.0).acos();
         }
         let (normal, binormal, dir) = (frames[k].0, frames[k].1, dirs[k]);
-        let ring = section(i).into_iter().map(|(x, y)| match miter {
+        let sec = section(i);
+        reaches[i] = sec.iter().fold(0.0f64, |r, &(x, y)| r.max(x.hypot(y)));
+        let ring = sec.into_iter().map(|(x, y)| match miter {
             None => origin + normal * x + binormal * y,
             Some(plane) => {
                 let o = normal * x + binormal * y;
@@ -1962,9 +2136,12 @@ pub(crate) fn add_sweep_rings(
         let (a, b) = (path[k], path[(k + 1) % n]);
         let min_run = 1e-9 * (b - a).len();
         if rings[k].iter().zip(&rings[(k + 1) % n]).any(|(p, q)| (*q - *p).dot(dirs[k]) <= min_run) {
+            // Each miter sets the section back reach * tan(turn / 2) from its point.
+            let k1 = (k + 1) % n;
+            let need = reaches[k] * (turns[k] / 2.0).tan() + reaches[k1] * (turns[k1] / 2.0).tan();
             return Err(format!(
-                "{what}: the segment from ({}, {}, {}) to ({}, {}, {}) is too short for the miter joints at its ends, so the sweep self-intersects (lengthen it, soften the turn or shrink the cross-section)",
-                a.x, a.y, a.z, b.x, b.y, b.z
+                "{what}: the profile folds back on the segment from ({}, {}, {}) to ({}, {}, {}) (path points {k} and {k1}): they are {:.3} apart and the miter joints at their turns need {:.3}, so the sweep self-intersects (space the points out, soften the turns or shrink the cross-section)",
+                a.x, a.y, a.z, b.x, b.y, b.z, (b - a).len(), need
             ));
         }
     }

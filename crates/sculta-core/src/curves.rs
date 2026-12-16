@@ -6,7 +6,8 @@
 use crate::analytic::{AnalyticSurface, SurfaceRef};
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
-use smallvec::{smallvec, SmallVec};
+use smallvec::smallvec;
+use std::f64::consts::PI;
 
 /// Evaluate a Bezier curve (De Casteljau) across `segs` segments.
 pub fn eval_bezier_3d(ctrl: &[Vec3], segs: usize) -> Result<Vec<Vec3>, String> {
@@ -98,6 +99,146 @@ pub fn eval_nurbs_3d(ctrl: &[Vec3], weights: Option<&[f64]>, degree: usize, segs
     }
     if let Some(last) = out.last_mut() {
         *last = ctrl[n - 1];
+    }
+    Ok(out)
+}
+
+/// Values at `ts` on the natural cubic spline through `values` at increasing `params`: global and
+/// C2, as a CAD loft runs between its sections.
+pub fn natural_cubic(values: &[f64], params: &[f64], ts: &[f64]) -> Vec<f64> {
+    let m = values.len();
+    let h: Vec<f64> = params.windows(2).map(|p| p[1] - p[0]).collect();
+    // Second derivatives by the tridiagonal (Thomas) solve; zero at both ends.
+    let mut z = vec![0.0; m];
+    if m > 2 {
+        let (mut b, mut r) = (vec![1.0; m], vec![0.0; m]);
+        for i in 1..m - 1 {
+            let carry = if i > 1 { h[i - 1] / b[i - 1] } else { 0.0 };
+            b[i] = 2.0 * (h[i - 1] + h[i]) - carry * h[i - 1];
+            r[i] = 6.0 * ((values[i + 1] - values[i]) / h[i] - (values[i] - values[i - 1]) / h[i - 1]) - carry * r[i - 1];
+        }
+        for i in (1..m - 1).rev() {
+            z[i] = (r[i] - h[i] * z[i + 1]) / b[i];
+        }
+    }
+    let mut k = 0;
+    ts.iter()
+        .map(|&t| {
+            while k + 2 < m && t > params[k + 1] {
+                k += 1;
+            }
+            let hk = h[k];
+            let (u, w) = ((params[k + 1] - t) / hk, (t - params[k]) / hk);
+            values[k] * u + values[k + 1] * w + ((u.powi(3) - u) * z[k] + (w.powi(3) - w) * z[k + 1]) * hk * hk / 6.0
+        })
+        .collect()
+}
+
+/// Values at `ts` on the monotone cubic (Fritsch-Carlson) through `values` at increasing `params`:
+/// it never overshoots a value, where a natural cubic can between uneven spans.
+pub fn monotone_cubic(values: &[f64], params: &[f64], ts: &[f64]) -> Vec<f64> {
+    let m = values.len();
+    let h: Vec<f64> = params.windows(2).map(|p| p[1] - p[0]).collect();
+    let s: Vec<f64> = (0..m - 1).map(|i| (values[i + 1] - values[i]) / h[i]).collect();
+    let d: Vec<f64> = (0..m)
+        .map(|i| match i {
+            0 => s[0],
+            _ if i == m - 1 => s[m - 2],
+            _ if s[i - 1] * s[i] <= 0.0 => 0.0,
+            _ => 3.0 * (h[i - 1] + h[i]) / ((2.0 * h[i] + h[i - 1]) / s[i - 1] + (h[i] + 2.0 * h[i - 1]) / s[i]),
+        })
+        .collect();
+    let mut k = 0;
+    ts.iter()
+        .map(|&t| {
+            while k + 2 < m && t > params[k + 1] {
+                k += 1;
+            }
+            let hk = h[k];
+            let u = (t - params[k]) / hk;
+            let (u2, u3) = (u * u, u * u * u);
+            values[k] * (2.0 * u3 - 3.0 * u2 + 1.0)
+                + d[k] * hk * (u3 - 2.0 * u2 + u)
+                + values[k + 1] * (-2.0 * u3 + 3.0 * u2)
+                + d[k + 1] * hk * (u3 - u2)
+        })
+        .collect()
+}
+
+/// Degrees of arc between the points `fillet_polyline` puts on a rounded corner.
+const FILLET_STEP_DEG: f64 = 7.5;
+
+/// A polyline with each corner rounded to an arc of radius `radii[i]` (one radius for every corner,
+/// or one per point; 0 leaves that corner sharp). A `closed` polyline rounds every point; an open
+/// one keeps its two ends. Errors when a corner turns back on itself or two arcs need more of the
+/// side between them than it has.
+pub fn fillet_polyline(points: &[Vec3], radii: &[f64], closed: bool) -> Result<Vec<Vec3>, String> {
+    let n = points.len();
+    if n < 2 || (closed && n < 3) {
+        return Err(format!("fillet needs {} points or more: got {n}", if closed { 3 } else { 2 }));
+    }
+    if radii.len() != 1 && radii.len() != n {
+        return Err(format!("fillet needs one radius, or one for each of the {n} points: got {}", radii.len()));
+    }
+    if let Some(bad) = radii.iter().find(|r| !r.is_finite() || **r < 0.0) {
+        return Err(format!("fillet radii must be finite and 0 or more: got {bad}"));
+    }
+    let radius = |i: usize| radii[if radii.len() == 1 { 0 } else { i }];
+    let side = |i: usize| points[(i + 1) % n] - points[i];
+    if let Some(i) = (0..if closed { n } else { n - 1 }).find(|&i| side(i).len() < 1e-9) {
+        return Err(format!("fillet: point {} is where point {i} is", (i + 1) % n));
+    }
+    let at = |p: Vec3| format!("({}, {}, {})", p.x, p.y, p.z);
+    // Each rounded corner: its incoming and outgoing directions, radius, turn and setback.
+    type Bend = (Vec3, Vec3, f64, f64, f64);
+    let bends: Vec<Option<Bend>> = (0..n)
+        .map(|i| {
+            if (!closed && (i == 0 || i == n - 1)) || radius(i) == 0.0 {
+                return Ok(None);
+            }
+            let (u, v) = (side((i + n - 1) % n).normalized(), side(i).normalized());
+            let turn = u.dot(v).clamp(-1.0, 1.0).acos();
+            if turn < 1e-6 {
+                return Ok(None);
+            }
+            if turn > PI - 1e-4 {
+                return Err(format!("fillet: the path turns back on itself at {}", at(points[i])));
+            }
+            Ok(Some((u, v, radius(i), turn, radius(i) * (turn / 2.0).tan())))
+        })
+        .collect::<Result<_, String>>()?;
+    let setback = |i: usize| bends[i % n].map_or(0.0, |b| b.4);
+    for i in 0..if closed { n } else { n - 1 } {
+        let (used, length) = (setback(i) + setback(i + 1), side(i).len());
+        if used > length + 1e-9 * length.max(1.0) {
+            return Err(format!(
+                "fillet: the arcs at {} and {} need {used} of a side {length} long; make the radii smaller",
+                at(points[i]),
+                at(points[(i + 1) % n])
+            ));
+        }
+    }
+    let mut out: Vec<Vec3> = Vec::with_capacity(n * 4);
+    let mut push = |p: Vec3| {
+        if out.last().is_none_or(|q: &Vec3| (p - *q).len() > 1e-9) {
+            out.push(p);
+        }
+    };
+    for (i, bend) in bends.iter().enumerate() {
+        let Some((u, v, r, turn, setback)) = *bend else {
+            push(points[i]);
+            continue;
+        };
+        let across = (v - u * u.dot(v)).normalized();
+        let start = points[i] - u * setback;
+        let steps = ((turn / FILLET_STEP_DEG.to_radians()) - 1e-6).ceil().max(1.0) as usize;
+        for k in 0..=steps {
+            let a = turn * k as f64 / steps as f64;
+            push(start + across * (r * (1.0 - a.cos())) + u * (r * a.sin()));
+        }
+    }
+    if closed && out.len() > 1 && (out[0] - out[out.len() - 1]).len() <= 1e-9 {
+        out.pop();
     }
     Ok(out)
 }
@@ -558,36 +699,16 @@ pub fn make_sweep_advanced(
     if path.len() > 256 {
         return Err("sweep path exceeds 256 points".into());
     }
-    let mut prof = profile_2d.to_vec();
-    if poly_area_2d(&prof) < 0.0 {
-        prof.reverse();
-    }
-    let n = path.len();
-    let mut m = PolyMesh::new();
     let twist_rad = twist_deg.to_radians();
     let sc_end = scale_end.clamp(0.05, 10.0);
-    let rings = crate::primitives::add_sweep_rings(&mut m, path, closed, Vec3::Z, "sweep", &|i| {
-        let u = (i as f64) / ((n - 1).max(1) as f64);
-        let sc = 1.0 + (sc_end - 1.0) * u;
-        let (st, ct) = (twist_rad * u).sin_cos();
-        prof.iter().map(|&(px, py)| ((px * ct - py * st) * sc, (px * st + py * ct) * sc)).collect()
-    })?;
-
-    let seg_count = if closed { n } else { n - 1 };
-    let np = prof.len();
-    for i in 0..seg_count {
-        let ni = (i + 1) % n;
-        for j in 0..np {
-            let nj = (j + 1) % np;
-            m.add_face(smallvec![rings[i][j], rings[ni][j], rings[ni][nj], rings[i][nj]], op_id, Some("sweep"));
-        }
-    }
-    if !closed {
-        let start_cap: SmallVec<[usize; 4]> = rings[0].iter().copied().collect();
-        m.add_face(start_cap, op_id, Some("cap_start"));
-        let end_cap: SmallVec<[usize; 4]> = rings[n - 1].iter().rev().copied().collect();
-        m.add_face(end_cap, op_id, Some("cap_end"));
-    }
-    m.ensure_outward_winding();
-    Ok(m)
+    let n = path.len();
+    let sections: Vec<Vec<(f64, f64)>> = (0..n)
+        .map(|i| {
+            let u = (i as f64) / ((n - 1).max(1) as f64);
+            let sc = 1.0 + (sc_end - 1.0) * u;
+            let (st, ct) = (twist_rad * u).sin_cos();
+            profile_2d.iter().map(|&(px, py)| ((px * ct - py * st) * sc, (px * st + py * ct) * sc)).collect()
+        })
+        .collect();
+    crate::primitives::make_sweep_sections(&sections, path, closed, None, op_id)
 }

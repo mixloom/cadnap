@@ -3020,7 +3020,7 @@ impl<'a> Parser<'a> {
                     .map(|v| v.as_bool(&ctx))
                     .transpose()?
                     .unwrap_or(true);
-                sculta_core::primitives::make_loft_ext(&sections, segs, thickness, align, op_id)
+                sculta_core::primitives::make_loft_ext(&sections, segs, thickness, align, false, op_id)
                     .map_err(|e| format!("{ctx}: {e}"))?
             }
             "sheet" => {
